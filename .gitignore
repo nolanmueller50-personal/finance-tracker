@@ -1,0 +1,19 @@
+# Personal financial data - never commit
+*.csv
+*.xlsx
+*.xls
+*.ofx
+*.qfx
+data/
+
+# Secrets
+.env
+.env.*
+
+# Node
+node_modules/
+dist/
+
+# OS / editor
+.DS_Store
+Thumbs.db
