@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useData } from '../data/DataContext.jsx';
-import { addMonths, monthEndExclusive, monthKey, monthLabel, todayISO } from '../lib/dates.js';
+import { addMonths, formatDate, monthEndExclusive, monthKey, monthLabel, todayISO } from '../lib/dates.js';
 import { averageSummary, budgetByCategory, monthlySummary, netWorth } from '../lib/finance.js';
 import { money, money0, percent } from '../lib/money.js';
 import { countUncategorized, loadSnapshots, loadTransactions, transactionDateRange } from '../lib/queries.js';
@@ -22,7 +22,7 @@ export function Dashboard() {
   const [month, setMonth] = useState(null);
   const [period, setPeriod] = useState(() => Number(localStorage.getItem('dashboardPeriod')) || 1);
   useEffect(() => { localStorage.setItem('dashboardPeriod', String(period)); }, [period]);
-  const [txns, setTxns] = useState([]);
+  const [txns, setTxns] = useState(null);
   const [snapshots, setSnapshots] = useState([]);
   const [uncategorized, setUncategorized] = useState(0);
   const [error, setError] = useState('');
@@ -46,11 +46,11 @@ export function Dashboard() {
       .catch((e) => setError(e.message));
   }, [month]);
 
-  const summary = useMemo(() => monthlySummary(txns, categoriesById), [txns, categoriesById]);
+  const summary = useMemo(() => monthlySummary(txns || [], categoriesById), [txns, categoriesById]);
   const budget = useMemo(() => budgetByCategory(budgetItems), [budgetItems]);
 
   if (error) return <Notice kind="error">{error}</Notice>;
-  if (!range || !month) return <div className="loading-screen">Loading…</div>;
+  if (!range || !month || (range.first && !txns)) return <div className="loading-screen">Loading…</div>;
 
   if (!range.first) {
     return (
@@ -158,7 +158,7 @@ export function Dashboard() {
             {nw ? (
               <>
                 <div className="hero-number">{money0(nw.nonProperty)}</div>
-                <p className="muted small">Not counting property · as of {latest.date}</p>
+                <p className="muted small">Not counting property · as of {formatDate(latest.date)}</p>
                 <dl className="kv">
                   <dt>Cash</dt><dd>{money0(nw.cash)}</dd>
                   <dt>Investments</dt><dd>{money0(nw.investments)}</dd>

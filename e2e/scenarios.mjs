@@ -1,0 +1,256 @@
+// Browser scenarios: each one plays a different kind of user from an empty account.
+//   E2E_EMAIL=... E2E_PASSWORD=... node e2e/scenarios.mjs [scenario names...]
+import { fixture, go, importFile, log, note, openApp, resetTestUser, shot } from './lib.mjs';
+
+const scenarios = {
+  /** Never tracked before: adds a checking account and a credit card from two different banks. */
+  async newcomer() {
+    const S = 'newcomer';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    await shot(page, `${S}-1-first-dashboard`);
+    note(S, 'info', `first screen: ${(await page.locator('.main').innerText()).replace(/\s+/g, ' ').slice(0, 300)}`);
+
+    const checking = await importFile(page, { newAccount: { name: 'Chase Checking', type: 'checking' }, file: fixture('chase-checking.csv') });
+    note(S, 'info', `checking import → ${checking.error || checking.summary} | ${checking.result || ''}`);
+    await shot(page, `${S}-2-after-checking-import`);
+
+    const card = await importFile(page, {
+      newAccount: { name: 'Capital One Card', type: 'credit_card' },
+      file: fixture('capitalone-card.csv'),
+      beforeImport: async (p) => shot(p, `${S}-3-card-review`),
+    });
+    note(S, 'info', `card import → ${card.error || card.summary} | ${card.result || ''}`);
+    if (card.reviewText?.includes('new and will be created')) note(S, 'issue', `bank's own categories would be created: ${card.reviewText.match(/created[\s\S]*?(?=Show|Date)/)?.[0].replace(/\s+/g, ' ')}`);
+
+    // Categorize what's left, the way a new user would: one at a time.
+    await go(page, 'transactions?filter=uncategorized');
+    const before = await page.locator('.tx').count();
+    note(S, 'info', `uncategorized after both imports: ${before}`);
+    await shot(page, `${S}-4-needs-category`);
+    const picks = { KROGER: 'Groceries', SHELL: 'Gas', NETFLIX: 'Entertainment', 'ACME CORP': 'Paycheck', AEP: 'Utilities' };
+    let clicks = 0;
+    for (const [text, category] of Object.entries(picks)) {
+      const row = page.locator('.tx').filter({ hasText: text }).first();
+      if (!(await row.count())) continue;
+      await row.locator('.tx-cat').selectOption({ label: category });
+      clicks++;
+      await page.waitForTimeout(1200);
+    }
+    await go(page, 'transactions?filter=uncategorized');
+    const after = await page.locator('.tx').count();
+    note(S, 'info', `after ${clicks} category picks: ${after} still need a category`);
+
+    // Budget from scratch
+    await go(page, 'budget');
+    await shot(page, `${S}-5-empty-budget`);
+    page.onDialog = (d) => d.accept('Home');
+    await page.getByRole('button', { name: '+ Add group' }).click();
+    await page.locator('.budget-items li').first().waitFor();
+    const line = page.locator('.budget-items li').first();
+    await line.getByLabel('Line name').fill('Rent');
+    await line.getByLabel('Line name').press('Enter');
+    await page.waitForTimeout(800);
+    await line.getByLabel('Category').selectOption({ label: 'Rent' });
+    await page.waitForTimeout(800);
+    await line.getByLabel('Monthly amount').fill('1200');
+    await line.getByLabel('Monthly amount').press('Enter');
+    await page.waitForTimeout(1200);
+    note(S, 'info', `budget after one line: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+
+    // Net worth
+    await go(page, 'networth');
+    await page.getByRole('button', { name: '+ Update balances' }).click();
+    await page.getByLabel('Chase Checking').fill('6120.11');
+    await page.getByLabel('Capital One Card').fill('254.31');
+    await shot(page, `${S}-6-balances-form`);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    note(S, 'info', `net worth: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+
+    await go(page, 'dashboard');
+    await shot(page, `${S}-7-dashboard`);
+    note(S, 'info', `dashboard tiles: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** Coming from another app (Monarch/Mint style): one file with several accounts and its own categories. */
+  async switcher() {
+    const S = 'switcher';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const r = await importFile(page, {
+      newAccount: { name: 'Joint Checking', type: 'checking' },
+      file: fixture('monarch-export.csv'),
+      beforeContinue: async (p) => shot(p, `${S}-1-mapping`),
+      beforeImport: async (p) => shot(p, `${S}-2-review`),
+    });
+    note(S, 'info', `mapping card: ${r.mappingInfo?.replace(/\s+/g, ' ').slice(0, 400)}`);
+    note(S, 'info', `→ ${r.error || r.summary} | ${r.result || ''}`);
+    if (!/Account/.test(r.mappingInfo || '')) note(S, 'issue', 'file has an Account column (2 accounts) but everything goes into the one account picked');
+    await go(page, 'dashboard');
+    await page.waitForTimeout(1500);
+    note(S, 'info', `dashboard tiles: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** A bank outside the US: semicolons, day-first dates, 1.234,56 amounts, info lines on top. */
+  async abroad() {
+    const S = 'abroad';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const r = await importFile(page, {
+      newAccount: { name: 'Girokonto', type: 'checking' },
+      file: fixture('euro-bank.csv'),
+      beforeContinue: async (p) => shot(p, `${S}-1-mapping`),
+    });
+    note(S, 'info', `→ ${r.error || r.summary} | ${r.result || ''}`);
+    await go(page, 'transactions?month=2026-11');
+    const rows = await page.locator('.tx').allInnerTexts();
+    note(S, 'info', `rows: ${rows.map((t) => t.replace(/\s+/g, ' ')).join(' || ')}`);
+    if (!rows.some((t) => t.includes('2,150.00'))) note(S, 'bug', 'salary 2.150,00 not read as 2150');
+    if (!rows.some((t) => t.includes('Nov 25'))) note(S, 'bug', '25/11/2026 not read as Nov 25');
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** Savings account from a credit union's OFX download. */
+  async ofx() {
+    const S = 'ofx';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const r = await importFile(page, { newAccount: { name: 'CU Savings', type: 'savings' }, file: fixture('credit-union.ofx') });
+    note(S, 'info', `→ ${r.error || r.summary} | ${r.result || ''}`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** The monthly routine: last month is in, a new overlapping download arrives. */
+  async monthly() {
+    const S = 'monthly';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    await importFile(page, { newAccount: { name: 'Chase Checking', type: 'checking' }, file: fixture('chase-checking.csv') });
+    // Kroger, Shell and payroll are covered by the starter rules; pick a category for one leftover row
+    // (if any) the way a user would.
+    await go(page, 'transactions?filter=uncategorized');
+    const left = page.locator('.tx').filter({ hasText: 'VENMO' }).first();
+    if (await left.count()) {
+      await left.locator('.tx-cat').selectOption({ label: 'Misc Expense' });
+      await page.waitForTimeout(1500);
+    }
+    const r = await importFile(page, { account: 'Chase Checking', file: fixture('chase-checking-next.csv'), beforeImport: async (p) => shot(p, `${S}-1-review`) });
+    note(S, 'info', `second import → ${r.error || r.summary} | ${r.result || ''}`);
+    if (!/3 already imported/.test(r.summary || '')) note(S, 'bug', 'overlapping rows not all recognised as already imported');
+    if (!/categorized automatically/.test(r.summary || '') || /0 of/.test(r.summary || '')) note(S, 'issue', 'new Kroger row not auto-categorized');
+    // Same file again: nothing new.
+    const again = await importFile(page, { account: 'Chase Checking', file: fixture('chase-checking-next.csv') }).catch((e) => ({ error: e.message.split('\n')[0] }));
+    note(S, 'info', `same file again → ${again.error || again.summary}`);
+    await shot(page, `${S}-2-same-file-again`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** Only wants net worth: accounts and balances, then closes an HSA into savings. */
+  async networth() {
+    const S = 'networth';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    await go(page, 'networth');
+    await shot(page, `${S}-1-empty`);
+    note(S, 'info', `empty page: ${(await page.locator('.main').innerText()).replace(/\s+/g, ' ').slice(0, 200)}`);
+    await go(page, 'settings');
+    const add = async (name, type) => {
+      await page.getByPlaceholder('New account name').fill(name);
+      await page.locator('form.inline-form').first().locator('select').selectOption(type);
+      await page.locator('form.inline-form').first().getByRole('button', { name: 'Add' }).click();
+      await page.getByText('Account added.').waitFor();
+    };
+    await add('Checking', 'checking');
+    await add('Savings', 'savings');
+    await add('HSA', 'hsa');
+    await add('Car loan', 'loan');
+    await go(page, 'networth');
+    for (const [date, vals] of [['2026-10-01', ['3000', '5000', '1200', '9000']], ['2026-11-01', ['3200', '5500', '1300', '8700']]]) {
+      await page.getByRole('button', { name: '+ Update balances' }).click();
+      await page.getByLabel('Date').fill(date);
+      for (const [i, name] of ['Checking', 'Savings', 'HSA', 'Car loan'].entries()) await page.getByLabel(name, { exact: true }).fill(vals[i]);
+      await page.getByRole('button', { name: 'Save' }).click();
+      await page.locator('dialog').waitFor({ state: 'detached' });
+    }
+    await page.getByText('as of Nov 1, 2026').waitFor();
+    note(S, 'info', `after 2 updates: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+    // Close the HSA into savings
+    await go(page, 'settings');
+    await page.locator('.settings-list li').filter({ has: page.locator('input[value="HSA"]') }).getByRole('button', { name: 'Close…' }).click();
+    await page.getByLabel('Closing date').fill('2026-12-01');
+    await page.getByLabel('Money moved to').selectOption({ label: 'Savings' });
+    await shot(page, `${S}-2-close-hsa`);
+    await page.getByRole('button', { name: 'Close account' }).click();
+    await page.locator('.notice.success').waitFor();
+    note(S, 'info', `close result: ${await page.locator('.notice.success').innerText()}`);
+    await go(page, 'networth');
+    await page.waitForTimeout(800);
+    const tiles = (await page.locator('.tiles').innerText()).replace(/\s+/g, ' ');
+    note(S, 'info', `after closing: ${tiles}`);
+    if (!/Since last update \+?\$0/.test(tiles) && !/\+\$0/.test(tiles)) note(S, 'bug', 'net worth changed when only moving money between accounts');
+    await shot(page, `${S}-3-history`);
+    await page.getByRole('button', { name: '+ Update balances' }).click();
+    const fields = await page.locator('dialog label').allInnerTexts();
+    if (fields.some((f) => f.startsWith('HSA'))) note(S, 'bug', 'closed HSA still asked for in Update balances');
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** Does everything on a phone. */
+  async phone() {
+    const S = 'phone';
+    await resetTestUser();
+    const { browser, page } = await openApp({ phone: true });
+    await shot(page, `${S}-1-dashboard`);
+    const r = await importFile(page, { newAccount: { name: 'Chase Checking', type: 'checking' }, file: fixture('chase-checking.csv'), beforeContinue: async (p) => shot(p, `${S}-2-mapping`), beforeImport: async (p) => shot(p, `${S}-3-review`) });
+    note(S, 'info', `import → ${r.error || r.summary}`);
+    await go(page, 'transactions?filter=uncategorized');
+    await shot(page, `${S}-4-transactions`);
+    const open = await page.locator('.tx').count();
+    note(S, 'info', `needs a category after import: ${open}`);
+    if (open) {
+      await page.locator('.tx').first().locator('.tx-cat').selectOption({ label: 'Misc Expense' });
+      await page.waitForTimeout(1500);
+      const undo = page.getByRole('button', { name: 'Undo' });
+      if (await undo.isVisible()) { await undo.click(); await page.waitForTimeout(1000); note(S, 'info', `undo: ${await page.locator('.notice').first().innerText()}`); }
+    }
+    await go(page, 'budget');
+    page.onDialog = (d) => d.accept('Home');
+    await page.getByRole('button', { name: '+ Add group' }).click();
+    await page.locator('.budget-items li').first().waitFor();
+    await shot(page, `${S}-5-budget`);
+    await go(page, 'networth');
+    await page.getByRole('button', { name: '+ Update balances' }).click();
+    await shot(page, `${S}-6-balances`);
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await go(page, 'settings');
+    await shot(page, `${S}-7-settings`);
+    await go(page, 'dashboard');
+    await page.waitForTimeout(1500);
+    await shot(page, `${S}-8-dashboard-data`);
+    // Anything wider than the screen?
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 2) note(S, 'bug', `page is ${overflow}px wider than the phone screen`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+};
+
+const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenarios);
+for (const n of names) {
+  try {
+    await scenarios[n]();
+  } catch (e) {
+    note(n, 'bug', `scenario stopped: ${e.message.split('\n')[0]}`);
+  }
+}
+console.log(`\n${log.filter((l) => l.kind !== 'info').length} issues/bugs noted`);

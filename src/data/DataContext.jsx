@@ -24,7 +24,8 @@ export function DataProvider({ session, children }) {
       }
       let settings = check(await supabase.from('settings').select('*').maybeSingle());
       if (!settings) {
-        await supabase.from('settings').insert({ user_id: userId });
+        // No retirement goal until the person sets one (Settings).
+        await supabase.from('settings').insert({ user_id: userId, retirement_goal: 0 });
         settings = check(await supabase.from('settings').select('*').maybeSingle());
       }
       const [accounts, rules, budgetItems] = await Promise.all([
@@ -43,11 +44,12 @@ export function DataProvider({ session, children }) {
   /**
    * After someone picks a category for a transaction: remember it as a rule for
    * that merchant, and fill in other uncategorized transactions from the same
-   * merchant. Returns how many other transactions were filled in.
+   * merchant. Returns { count, undo } where undo() puts those others back.
    */
   const rememberCategory = useCallback(async ({ id, description, payee, category_id }) => {
     const pattern = merchantKey(description);
-    if (!pattern || !category_id) return 0;
+    const none = { count: 0, undo: async () => {} };
+    if (!pattern || !category_id) return none;
     check(await supabase.from('category_rules').upsert(
       { user_id: userId, pattern, payee: payee || '', category_id },
       { onConflict: 'user_id,pattern' },
@@ -60,7 +62,12 @@ export function DataProvider({ session, children }) {
     if (named.length) check(await supabase.from('transactions').update({ category_id }).in('id', named));
     const rules = await fetchAll(() => supabase.from('category_rules').select('*').order('pattern').order('id'));
     setState((s) => ({ ...s, rules }));
-    return matches.length;
+    if (!matches.length) return none;
+    const undo = async () => {
+      if (blank.length) check(await supabase.from('transactions').update({ category_id: null, payee: '' }).in('id', blank));
+      if (named.length) check(await supabase.from('transactions').update({ category_id: null }).in('id', named));
+    };
+    return { count: matches.length, undo };
   }, [userId]);
 
   const value = useMemo(() => {

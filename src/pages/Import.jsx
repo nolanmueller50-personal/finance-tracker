@@ -5,7 +5,8 @@ import { findHeaderRow, guessFlip, guessMapping, headerSignature } from '../lib/
 import { applyMapping } from '../lib/importers/normalize.js';
 import { fingerprints } from '../lib/fingerprint.js';
 import { learnRules, matchRule } from '../lib/rules.js';
-import { ACCOUNT_TYPES, CATEGORY_KINDS, guessKind } from '../lib/finance.js';
+import { ACCOUNT_TYPES, CATEGORY_KINDS, findCategory, guessKind } from '../lib/finance.js';
+import { starterMatch } from '../lib/starterRules.js';
 import { formatDate, monthKey } from '../lib/dates.js';
 import { money } from '../lib/money.js';
 import { check, fetchAll, inChunks, supabase } from '../lib/supabase.js';
@@ -84,27 +85,30 @@ export function ImportPage() {
     const dates = rows.map((r) => r.date).sort();
     const existing = new Set((await fetchAll(() => supabase.from('transactions').select('fingerprint')
       .eq('account_id', accountId).gte('date', dates[0]).lte('date', dates.at(-1)).order('id'))).map((t) => t.fingerprint));
-    const catByName = new Map(data.categories.map((c) => [c.name.toLowerCase(), c]));
     const newCats = new Map();
+    const renamed = new Map(); // bank's category name -> the user's category it was matched to
 
     const out = rows.map((r, i) => {
       let category_id = null;
       let newCategory = '';
       let payee = r.payee || '';
-      if (r.categoryName) {
-        const c = catByName.get(r.categoryName.toLowerCase());
-        if (c) category_id = c.id;
-        else {
-          newCategory = r.categoryName;
-          if (!newCats.has(r.categoryName.toLowerCase())) newCats.set(r.categoryName.toLowerCase(), { name: r.categoryName, kind: guessKind(r.categoryName) });
-        }
-      } else {
-        const rule = matchRule(r.description, data.rules);
-        if (rule) { category_id = rule.category_id; payee = payee || rule.payee; }
+      // Order: a category written in the file (matched to yours by name or meaning),
+      // then your own rules, then built-in rules for well-known stores and card payments.
+      const fromFile = r.categoryName ? findCategory(r.categoryName, data.categories) : null;
+      const rule = matchRule(r.description, data.rules) || starterMatch(r.description, data.categories);
+      if (rule) payee = payee || rule.payee;
+      if (fromFile) {
+        category_id = fromFile.id;
+        if (fromFile.name.toLowerCase() !== r.categoryName.toLowerCase()) renamed.set(r.categoryName, fromFile.name);
+      } else if (rule) {
+        category_id = rule.category_id;
+      } else if (r.categoryName) {
+        newCategory = r.categoryName;
+        if (!newCats.has(r.categoryName.toLowerCase())) newCats.set(r.categoryName.toLowerCase(), { name: r.categoryName, kind: guessKind(r.categoryName) });
       }
       return { ...r, key: i, fingerprint: fps[i], duplicate: existing.has(fps[i]), category_id, newCategory, payee };
     });
-    setReview({ rows: out, errors: errors || [], newCategories: [...newCats.values()], fileName });
+    setReview({ rows: out, errors: errors || [], newCategories: [...newCats.values()], renamed: [...renamed], fileName });
   }
 
   async function continueToReview() {
@@ -386,6 +390,12 @@ function ReviewStep({ review, setReview, categories, busy, onBack, onImport }) {
           <summary>{review.errors.length} line{review.errors.length === 1 ? '' : 's'} skipped because they aren't transactions (totals, headings, blanks)</summary>
           <ul className="small">{review.errors.slice(0, 20).map((e) => <li key={e.line}>Line {e.line}: {e.reason}</li>)}</ul>
         </details>
+      )}
+
+      {review.renamed?.length > 0 && (
+        <p className="muted small">
+          The file's own categories were matched to yours: {review.renamed.map(([from, to]) => `${from} → ${to}`).join(', ')}.
+        </p>
       )}
 
       {review.newCategories.length > 0 && (

@@ -65,9 +65,18 @@ export function Transactions({ params }) {
       patch(t.id, changes);
       const next = { ...t, ...changes };
       if (next.category_id && ('category_id' in changes || 'payee' in changes)) {
-        const n = await rememberCategory(next);
-        if (n > 0) {
-          setNotice({ kind: 'success', text: `Also filled in ${n} other transaction${n === 1 ? '' : 's'} from the same place. Future imports will be categorized automatically.` });
+        const { count, undo } = await rememberCategory(next);
+        if (count > 0) {
+          const name = categories.find((c) => c.id === next.category_id)?.name;
+          setNotice({
+            kind: 'success',
+            text: (
+              <>
+                Also put {count} other transaction{count === 1 ? '' : 's'} from the same place in <strong>{name}</strong>. Future imports will be categorized the same way.{' '}
+                <button className="link" onClick={async () => { await undo(); setNotice({ kind: 'info', text: `Undone: those ${count} are back to "needs category".` }); load(); }}>Undo</button>
+              </>
+            ),
+          });
           load();
         }
       }

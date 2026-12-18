@@ -27,10 +27,44 @@ export const DEFAULT_CATEGORIES = [
 /** A best guess for a category name seen for the first time in an imported file. */
 export function guessKind(name) {
   const n = name.toLowerCase();
+  if (/transfer|initial deposit|opening|credit card payment|payment\/credit|^payments?$|card payment/.test(n)) return 'ignore';
   if (/payroll|paycheck|salary|income|dividend|interest|refund|wages|bonus/.test(n)) return 'income';
   if (/invest|savings|401k|ira|roth|hsa|brokerage/.test(n)) return 'savings';
-  if (/transfer|initial deposit|opening/.test(n)) return 'ignore';
   return 'expense';
+}
+
+// Category names banks and other apps use, and the standard category each one means.
+const CATEGORY_SYNONYMS = [
+  [/^(grocer(y|ies)|supermarkets?|food & groceries)$/, 'Groceries'],
+  [/^(dining|restaurants?( & bars)?|food & drink|fast food|coffee shops?|dining out)$/, 'Restaurants'],
+  [/^(gas|gas\/automotive|fuel|gasoline|gas & fuel|gas stations?)$/, 'Gas'],
+  [/^(auto|automotive|auto & transport|car|auto maintenance|parking|tolls)$/, 'Auto'],
+  [/^(payment\/credit|credit card payments?|payments?|transfers?|internal transfer|balance transfer)$/, 'Transfer'],
+  [/^(paychecks?|salary|payroll|income|wages)$/, 'Paycheck'],
+  [/^(entertainment( & recreation)?|streaming|subscriptions?|movies & dvds|music)$/, 'Entertainment'],
+  [/^(merchandise|shopping|general merchandise|online shopping)$/, 'Misc Expense'],
+  [/^(utilities|bills & utilities|gas & electric|electric|water|internet( & cable)?|cable)$/, 'Utilities'],
+  [/^(health|medical|healthcare|pharmacy|doctor|dentist|health & wellness|health & fitness)$/, 'Health'],
+  [/^(phone|mobile phone|cell phone|telephone)$/, 'Phone'],
+  [/^(insurance|auto insurance|car insurance)$/, 'Insurance'],
+  [/^(clothing|apparel|clothes)$/, 'Clothing'],
+  [/^(home|home improvement|household|home & garden|furnishings)$/, 'Household'],
+  [/^(personal care|personal|hair|beauty)$/, 'Personal Care'],
+  [/^(charity|gifts & donations|donations?|charitable giving)$/, 'Donation'],
+  [/^(rent|mortgage & rent|housing)$/, 'Rent'],
+  [/^(interest|dividends?|interest income|dividends & capital gains)$/, 'Dividend'],
+];
+
+/**
+ * Find the user's category for a name from an imported file: the same name, or the
+ * standard category that a bank's name means ("Dining" -> "Restaurants"). Null if none.
+ */
+export function findCategory(name, categories) {
+  const n = name.trim().toLowerCase();
+  const byName = new Map(categories.map((c) => [c.name.toLowerCase(), c]));
+  if (byName.has(n)) return byName.get(n);
+  const target = CATEGORY_SYNONYMS.find(([re]) => re.test(n))?.[1];
+  return target ? byName.get(target.toLowerCase()) || null : null;
 }
 
 export const ACCOUNT_TYPES = [

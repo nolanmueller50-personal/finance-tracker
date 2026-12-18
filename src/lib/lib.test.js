@@ -8,7 +8,8 @@ import { parseCsvText } from './importers/readFile.js';
 import { findHeaderRow, guessMapping, guessFlip } from './importers/detect.js';
 import { applyMapping } from './importers/normalize.js';
 import { parseOfx } from './importers/ofx.js';
-import { averageSummary, monthlySummary, netWorth, yearStartBaseline } from './finance.js';
+import { averageSummary, DEFAULT_CATEGORIES, findCategory, guessKind, monthlySummary, netWorth, yearStartBaseline } from './finance.js';
+import { starterMatch } from './starterRules.js';
 
 describe('parseAmount', () => {
   it.each([
@@ -168,6 +169,35 @@ Total,,4.50,2000.00,
       { date: '2026-12-03', amount: -15.26, description: 'SAMS CLUB #6568 SPRINGFIELD IL', checkNumber: '' },
       { date: '2026-12-01', amount: -200, description: 'CHECK 1042', checkNumber: '1042' },
     ]);
+  });
+});
+
+describe('new-user helpers', () => {
+  const cats = DEFAULT_CATEGORIES.map((c, i) => ({ ...c, id: `c${i}` }));
+  const name = (c) => c?.name ?? null;
+  it('maps bank category names onto existing categories', () => {
+    expect(name(findCategory('Grocery', cats))).toBe('Groceries');
+    expect(name(findCategory('Dining', cats))).toBe('Restaurants');
+    expect(name(findCategory('Gas/Automotive', cats))).toBe('Gas');
+    expect(name(findCategory('Payment/Credit', cats))).toBe('Transfer');
+    expect(name(findCategory('Restaurants & Bars', cats))).toBe('Restaurants');
+    expect(name(findCategory('groceries', cats))).toBe('Groceries');
+    expect(findCategory('Other Travel', cats)).toBeNull();
+  });
+  it('treats card payments as not counted', () => {
+    expect(guessKind('Credit Card Payment')).toBe('ignore');
+    expect(guessKind('Payment/Credit')).toBe('ignore');
+    expect(guessKind('Paychecks')).toBe('income');
+  });
+  it('built-in rules categorize common merchants and card payments', () => {
+    const pick = (d) => { const m = starterMatch(d, cats); return m && [name(cats.find((c) => c.id === m.category_id)), m.payee]; };
+    expect(pick('KROGER #0412 COLUMBUS OH')).toEqual(['Groceries', 'Kroger']);
+    expect(pick('Payment to Chase card ending in 4421 12/10')).toEqual(['Transfer', 'Credit card payment']);
+    expect(pick('SHELL OIL 57444 COLUMBUS OH')).toEqual(['Gas', 'Shell Oil']);
+    expect(pick('ACME CORP PAYROLL PPD ID: 9911223344')).toEqual(['Paycheck', 'Paycheck']);
+    expect(pick('NETFLIX.COM 866-579-7172 CA')).toEqual(['Entertainment', 'Netflix']);
+    expect(pick('WM SUPERCENTER #4256')).toEqual(['Groceries', 'Walmart']);
+    expect(pick('SOME LOCAL SHOP')).toBeNull();
   });
 });
 

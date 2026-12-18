@@ -318,6 +318,8 @@ table.grid { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 
   .settings-list li, .settings-list.rules li { grid-template-columns: 1fr 1fr auto; }
   .settings-list li > :first-child { grid-column: 1 / -1; }
+  .settings-list.cats li { grid-template-columns: minmax(0, 1fr) 8.5rem auto; }
+  .settings-list.cats li > :first-child { grid-column: auto; }
   .settings-list.rules li > :first-child { grid-column: 1 / -1; }
   .budget-items li { grid-template-columns: minmax(0, 1fr) 6rem auto; }
   .budget-items .b-cat { grid-column: 1 / 2; grid-row: 2; }

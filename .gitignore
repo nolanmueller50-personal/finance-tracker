@@ -5,6 +5,10 @@
 *.ofx
 *.qfx
 /data/
+# Made-up statements used by the browser scenarios (no real data)
+!e2e/fixtures/*.csv
+!e2e/fixtures/*.ofx
+e2e/screenshots/
 
 # Secrets
 .env

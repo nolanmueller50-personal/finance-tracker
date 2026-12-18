@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useData } from '../data/DataContext.jsx';
 import { ACCOUNT_TYPES, CATEGORY_KINDS, accountGroup } from '../lib/finance.js';
 import { matchRule } from '../lib/rules.js';
+import { starterMatch } from '../lib/starterRules.js';
 import { money, parseAmount } from '../lib/money.js';
 import { todayISO } from '../lib/dates.js';
 import { loadSnapshots } from '../lib/queries.js';
@@ -63,7 +64,7 @@ export function Settings() {
           <strong>Income</strong> and <strong>Expense</strong> make up "Net money". <strong>Savings / investing</strong> counts what you moved into
           savings or investments (use it for money taken back out too: it subtracts). <strong>Not counted</strong> is for moving money between your own accounts.
         </p>
-        <ul className="settings-list">
+        <ul className="settings-list cats">
           {categories.map((c) => (
             <li key={c.id}>
               <Field value={c.name} aria-label="Category name" onSave={(name) => run(async () => check(await q('categories').update({ name }).eq('id', c.id)))} />
@@ -209,9 +210,9 @@ function RulesSection({ rules, categories, run, q, setNotice }) {
       // Group matches so each rule needs at most two update requests.
       const groups = new Map();
       for (const t of open) {
-        const rule = matchRule(t.description, rules);
+        const rule = matchRule(t.description, rules) || starterMatch(t.description, categories);
         if (!rule) continue;
-        const key = `${rule.id}|${t.payee ? 'keep' : 'set'}`;
+        const key = `${rule.category_id}|${rule.payee}|${t.payee ? 'keep' : 'set'}`;
         if (!groups.has(key)) groups.set(key, { rule, setPayee: !t.payee, ids: [] });
         groups.get(key).ids.push(t.id);
       }
@@ -236,7 +237,8 @@ function RulesSection({ rules, categories, run, q, setNotice }) {
       </div>
       <p className="muted small">
         Rules are learned automatically when you categorize a transaction. When a bank description contains the text on the left,
-        the transaction gets that short name and category. The longest matching text wins.
+        the transaction gets that short name and category. The longest matching text wins. Well-known stores (Kroger, Shell, Netflix…)
+        and credit card payments are also recognised automatically when none of your rules match.
       </p>
       {rules.length > 8 && <input type="search" placeholder="Filter rules…" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter rules" />}
       <ul className="settings-list rules">
