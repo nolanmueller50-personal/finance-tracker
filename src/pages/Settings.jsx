@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useData } from '../data/DataContext.jsx';
-import { ACCOUNT_TYPES, CATEGORY_KINDS } from '../lib/finance.js';
+import { ACCOUNT_TYPES, CATEGORY_KINDS, accountGroup } from '../lib/finance.js';
 import { matchRule } from '../lib/rules.js';
-import { parseAmount } from '../lib/money.js';
+import { money, parseAmount } from '../lib/money.js';
+import { todayISO } from '../lib/dates.js';
+import { loadSnapshots } from '../lib/queries.js';
 import { check, fetchAll, supabase } from '../lib/supabase.js';
-import { CategorySelect, Notice } from '../components/ui.jsx';
+import { CategorySelect, Modal, Notice } from '../components/ui.jsx';
 
 export function Settings() {
   const { accounts, categories, rules, settings, userId, reload, session } = useData();
   const [notice, setNotice] = useState({ kind: '', text: '' });
+  const [closing, setClosing] = useState(null);
 
   async function run(fn, success) {
     try {
@@ -28,7 +31,10 @@ export function Settings() {
 
       <section className="card">
         <h2>Accounts</h2>
-        <p className="muted small">Every account you want in your net worth: bank accounts, retirement, HSA, property, loans and mortgages.</p>
+        <p className="muted small">
+          Every account you want in your net worth: bank accounts, retirement, HSA, property, loans and mortgages.
+          When you close one, its history stays and you can say where the money went.
+        </p>
         <ul className="settings-list">
           {accounts.map((a) => (
             <li key={a.id} className={a.archived ? 'dim' : ''}>
@@ -36,11 +42,11 @@ export function Settings() {
               <select aria-label="Account type" value={a.type} onChange={(e) => run(async () => check(await q('accounts').update({ type: e.target.value }).eq('id', a.id)))}>
                 {ACCOUNT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
-              <label className="check small">
-                <input type="checkbox" checked={a.archived} onChange={(e) => run(async () => check(await q('accounts').update({ archived: e.target.checked }).eq('id', a.id)))} /> Closed
-              </label>
+              {a.archived
+                ? <button className="small-btn" onClick={() => run(async () => check(await q('accounts').update({ archived: false }).eq('id', a.id)), `${a.name} reopened.`)}>Reopen</button>
+                : <button className="small-btn" onClick={() => setClosing(a)}>Close…</button>}
               <button className="icon-btn" aria-label={`Delete ${a.name}`} onClick={() => {
-                if (window.confirm(`Delete "${a.name}"? This also deletes all of its transactions and balance history. To keep the history, tick "Closed" instead.`)) {
+                if (window.confirm(`Delete "${a.name}"? This also deletes all of its transactions and balance history. To keep the history, use "Close…" instead.`)) {
                   run(async () => check(await q('accounts').delete().eq('id', a.id)), 'Account deleted.');
                 }
               }}>✕</button>
@@ -85,12 +91,110 @@ export function Settings() {
           onSave={(v) => run(async () => check(await q('settings').update({ retirement_goal: parseAmount(v) ?? 0 }).eq('user_id', userId)), 'Goal saved.')} />
       </section>
 
+      {closing && (
+        <CloseAccount account={closing} accounts={accounts} userId={userId} onClose={() => setClosing(null)}
+          onDone={async (text) => { setClosing(null); await reload(); setNotice({ kind: 'success', text }); }} />
+      )}
+
       <section className="card">
         <h2>Your login</h2>
         <p>Signed in as <strong>{session.user.email}</strong>. Your data is private to this login.</p>
         <button onClick={() => supabase.auth.signOut()}>Sign out</button>
       </section>
     </>
+  );
+}
+
+/**
+ * Close an account: record its final balance as moved into another account on the
+ * closing date (so net worth doesn't jump), and hide it from future balance updates.
+ */
+function CloseAccount({ account, accounts, userId, onClose, onDone }) {
+  const [snapshots, setSnapshots] = useState(null);
+  const [date, setDate] = useState(todayISO());
+  const [amount, setAmount] = useState('');
+  const [moveTo, setMoveTo] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const isDebt = ['debt', 'mortgage'].includes(accountGroup(account.type));
+  const others = accounts.filter((a) => !a.archived && a.id !== account.id && !['debt', 'mortgage'].includes(accountGroup(a.type)));
+
+  useEffect(() => {
+    loadSnapshots().then((snaps) => {
+      setSnapshots(snaps);
+      const last = snaps.at(-1);
+      if (last?.balances.has(account.id)) setAmount(String(last.balances.get(account.id)));
+    }).catch((e) => setError(e.message));
+  }, [account.id]);
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const moved = parseAmount(amount) || 0;
+      const dest = accounts.find((a) => a.id === moveTo);
+      const note = `Closed ${account.name}${dest && moved ? `; moved ${money(moved)} to ${dest.name}` : ''}.`;
+      if (snapshots.length) {
+        // Record the move in a balance update on the closing date: start from that
+        // date's update if there is one, otherwise copy the latest earlier one.
+        const existing = snapshots.find((s) => s.date === date);
+        const base = existing || [...snapshots].reverse().find((s) => s.date <= date) || snapshots.at(-1);
+        const balances = new Map([...base.balances].filter(([id]) => id === account.id || accounts.some((a) => a.id === id && !a.archived)));
+        balances.set(account.id, 0);
+        if (dest && moved) balances.set(dest.id, Math.round(((balances.get(dest.id) || 0) + moved) * 100) / 100);
+        const snap = existing
+          ? check(await supabase.from('net_worth_snapshots').update({ notes: [existing.notes, note].filter(Boolean).join(' ') }).eq('id', existing.id).select().single())
+          : check(await supabase.from('net_worth_snapshots').insert({ user_id: userId, date, notes: note }).select().single());
+        check(await supabase.from('snapshot_balances').upsert(
+          [...balances].map(([account_id, balance]) => ({ user_id: userId, snapshot_id: snap.id, account_id, balance })),
+          { onConflict: 'snapshot_id,account_id' },
+        ));
+      }
+      check(await supabase.from('accounts').update({ archived: true }).eq('id', account.id));
+      onDone(`${note} Its history is kept on the Net worth page.`);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`Close ${account.name}`} onClose={onClose}>
+      {!snapshots ? <div className="loading-screen">Loading…</div> : (
+        <form className="form" onSubmit={save}>
+          <p className="small">
+            The account's past balances stay in your history, and it stops appearing when you update balances.
+            {snapshots.length > 0 && ' A balance update is saved on the closing date with this account at $0'}
+            {snapshots.length > 0 && !isDebt && ' and the money added to the account it went to, so your net worth stays the same.'}
+            {snapshots.length > 0 && isDebt && '.'}
+          </p>
+          <div className="form-row">
+            <label>Closing date<input type="date" required value={date} onChange={(e) => setDate(e.target.value)} /></label>
+            {!isDebt && <label>Final balance<input inputMode="decimal" value={amount} placeholder="0.00" onChange={(e) => setAmount(e.target.value)} /></label>}
+          </div>
+          {!isDebt && (
+            <label>Money moved to
+              <select value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
+                <option value="">Nowhere I track (spent or cashed out)</option>
+                {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </label>
+          )}
+          {!isDebt && moveTo && (
+            <p className="muted small">
+              When the deposit shows up in an imported statement, give it the category "Reduction of Savings" (if the money came out of
+              savings or investments) or "Transfer", so it isn't counted as income.
+            </p>
+          )}
+          <Notice kind="error">{error}</Notice>
+          <div className="form-actions">
+            <span className="spacer" />
+            <button type="button" onClick={onClose}>Cancel</button>
+            <button className="primary" disabled={busy}>Close account</button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 

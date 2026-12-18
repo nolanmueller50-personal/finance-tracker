@@ -8,7 +8,7 @@ import { parseCsvText } from './importers/readFile.js';
 import { findHeaderRow, guessMapping, guessFlip } from './importers/detect.js';
 import { applyMapping } from './importers/normalize.js';
 import { parseOfx } from './importers/ofx.js';
-import { monthlySummary, netWorth, yearStartBaseline } from './finance.js';
+import { averageSummary, monthlySummary, netWorth, yearStartBaseline } from './finance.js';
 
 describe('parseAmount', () => {
   it.each([
@@ -190,6 +190,18 @@ describe('totals match the Excel sheet', () => {
       { date: '2026-11-08', amount: -12, category_id: null },
     ], cats).get('2026-11');
     expect(m).toMatchObject({ income: 2000, expense: 280, savings: 483, net: 1720, afterSavings: 1237, uncategorizedCount: 1 });
+  });
+  it('averages several months, counting empty months as zero', () => {
+    const s = monthlySummary([
+      { date: '2026-09-02', amount: 3000, category_id: 'pay' },
+      { date: '2026-09-03', amount: -600, category_id: 'groc' },
+      { date: '2026-10-02', amount: 3000, category_id: 'pay' },
+      { date: '2026-10-03', amount: -300, category_id: 'groc' },
+      { date: '2026-10-04', amount: -900, category_id: 'inv' },
+    ], cats);
+    const avg = averageSummary(s, ['2026-08', '2026-09', '2026-10']);
+    expect(avg).toMatchObject({ income: 2000, expense: 300, savings: 300, net: 1700, afterSavings: 1400, count: 3 });
+    expect(avg.byCategory.get('groc')).toBe(300);
   });
   it('net worth groups', () => {
     const accounts = [

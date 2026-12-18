@@ -1,18 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useData } from '../data/DataContext.jsx';
 import { addMonths, monthEndExclusive, monthKey, monthLabel, todayISO } from '../lib/dates.js';
-import { budgetByCategory, monthlySummary, netWorth } from '../lib/finance.js';
+import { averageSummary, budgetByCategory, monthlySummary, netWorth } from '../lib/finance.js';
 import { money, money0, percent } from '../lib/money.js';
 import { countUncategorized, loadSnapshots, loadTransactions, transactionDateRange } from '../lib/queries.js';
 import { Empty, Notice } from '../components/ui.jsx';
 import { Meter } from '../components/Meter.jsx';
 
 const GRID_MONTHS = 6;
+const LOAD_MONTHS = 12; // enough for the longest average
+const PERIODS = [
+  { months: 1, label: 'Month' },
+  { months: 3, label: '3-mo avg' },
+  { months: 6, label: '6-mo avg' },
+  { months: 12, label: '12-mo avg' },
+];
 
 export function Dashboard() {
   const { categories, categoriesById, budgetItems, accounts, settings } = useData();
   const [range, setRange] = useState(null);
   const [month, setMonth] = useState(null);
+  const [period, setPeriod] = useState(() => Number(localStorage.getItem('dashboardPeriod')) || 1);
+  useEffect(() => { localStorage.setItem('dashboardPeriod', String(period)); }, [period]);
   const [txns, setTxns] = useState([]);
   const [snapshots, setSnapshots] = useState([]);
   const [uncategorized, setUncategorized] = useState(0);
@@ -32,7 +41,7 @@ export function Dashboard() {
 
   useEffect(() => {
     if (!month) return;
-    loadTransactions({ from: `${addMonths(month, -(GRID_MONTHS - 1))}-01`, to: monthEndExclusive(month) })
+    loadTransactions({ from: `${addMonths(month, -(LOAD_MONTHS - 1))}-01`, to: monthEndExclusive(month) })
       .then(setTxns)
       .catch((e) => setError(e.message));
   }, [month]);
@@ -60,10 +69,21 @@ export function Dashboard() {
     );
   }
 
-  const m = summary.get(month) || { byCategory: new Map(), income: 0, expense: 0, savings: 0, net: 0, afterSavings: 0, uncategorizedCount: 0 };
   const months = Array.from({ length: GRID_MONTHS }, (_, i) => addMonths(month, -i));
   const firstMonth = monthKey(range.first);
   const lastMonth = monthKey(todayISO()) > monthKey(range.last) ? monthKey(todayISO()) : monthKey(range.last);
+
+  // The months being averaged: the chosen month and the ones before it, but not before the tracker starts.
+  const avgMonths = Array.from({ length: period }, (_, i) => addMonths(month, -i)).filter((k) => k >= firstMonth);
+  const averaging = period > 1;
+  const m = averaging
+    ? averageSummary(summary, avgMonths)
+    : summary.get(month) || { byCategory: new Map(), income: 0, expense: 0, savings: 0, net: 0, afterSavings: 0, uncategorizedCount: 0 };
+  const periodLabel = averaging
+    ? `average per month, ${monthLabel(avgMonths.at(-1), true)} – ${monthLabel(month, true)}${avgMonths.length < period ? ` (only ${avgMonths.length} month${avgMonths.length === 1 ? '' : 's'} of data)` : ''}`
+    : monthLabel(month);
+  const txLink = (id) => (averaging ? `#transactions?month=all&category=${id}` : `#transactions?month=${month}&category=${id}`);
+  const per = averaging ? ' / mo' : '';
 
   const rowsFor = (kind) => categories
     .filter((c) => c.kind === kind)
@@ -79,32 +99,40 @@ export function Dashboard() {
     <>
       <div className="page-head">
         <h1>Dashboard</h1>
-        <div className="month-picker">
-          <button className="icon-btn" aria-label="Previous month" disabled={month <= firstMonth} onClick={() => setMonth(addMonths(month, -1))}>‹</button>
-          <strong>{monthLabel(month)}</strong>
-          <button className="icon-btn" aria-label="Next month" disabled={month >= lastMonth} onClick={() => setMonth(addMonths(month, 1))}>›</button>
+        <div className="head-controls">
+          <div className="segmented" role="group" aria-label="Show">
+            {PERIODS.map((p) => (
+              <button key={p.months} aria-pressed={period === p.months} className={period === p.months ? 'on' : ''} onClick={() => setPeriod(p.months)}>{p.label}</button>
+            ))}
+          </div>
+          <div className="month-picker">
+            <button className="icon-btn" aria-label="Previous month" disabled={month <= firstMonth} onClick={() => setMonth(addMonths(month, -1))}>‹</button>
+            <strong>{monthLabel(month)}</strong>
+            <button className="icon-btn" aria-label="Next month" disabled={month >= lastMonth} onClick={() => setMonth(addMonths(month, 1))}>›</button>
+          </div>
         </div>
       </div>
+      {averaging && <p className="muted small period-note">Showing the {periodLabel}. Good for bills that don't come every month, like insurance.</p>}
 
       {uncategorized > 0 && (
         <Notice kind="warning"><a href="#transactions?filter=uncategorized">{uncategorized} transaction{uncategorized === 1 ? '' : 's'} need a category →</a></Notice>
       )}
 
       <section className="tiles">
-        <Tile label="Income" value={money(m.income)} />
-        <Tile label="Spending" value={money(m.expense)} />
-        <Tile label="Invested & saved" value={money(m.savings)} />
-        <Tile label="Net (income − spending)" value={money(m.net)} sub={`${money(m.afterSavings)} left after investing`} />
+        <Tile label={`Income${per}`} value={money(m.income)} />
+        <Tile label={`Spending${per}`} value={money(m.expense)} />
+        <Tile label={`Invested & saved${per}`} value={money(m.savings)} />
+        <Tile label={`Net (income − spending)${per}`} value={money(m.net)} sub={`${money(m.afterSavings)} left after investing`} />
       </section>
 
       <div className="two-col">
         <section className="card">
-          <h2>Spending vs budget</h2>
+          <h2>Spending vs budget{averaging && <span className="muted small"> · monthly average</span>}</h2>
           {rowsFor('expense').length ? (
             <div className="meter-list">
-              {rowsFor('expense').map((r) => <Meter key={r.c.id} label={r.c.name} actual={r.actual} budget={r.budget} limit href={`#transactions?month=${month}&category=${r.c.id}`} />)}
+              {rowsFor('expense').map((r) => <Meter key={r.c.id} label={r.c.name} actual={r.actual} budget={r.budget} limit href={txLink(r.c.id)} />)}
             </div>
-          ) : <Empty>No spending this month.</Empty>}
+          ) : <Empty>No spending {averaging ? 'in these months' : 'this month'}.</Empty>}
           <p className="muted small">Budget amounts come from the <a href="#budget">Budget</a> page.</p>
         </section>
 
@@ -113,17 +141,17 @@ export function Dashboard() {
             <h2>Income vs plan</h2>
             {rowsFor('income').length ? (
               <div className="meter-list">
-                {rowsFor('income').map((r) => <Meter key={r.c.id} label={r.c.name} actual={r.actual} budget={r.budget} href={`#transactions?month=${month}&category=${r.c.id}`} />)}
+                {rowsFor('income').map((r) => <Meter key={r.c.id} label={r.c.name} actual={r.actual} budget={r.budget} href={txLink(r.c.id)} />)}
               </div>
-            ) : <Empty>No income recorded this month.</Empty>}
+            ) : <Empty>No income recorded {averaging ? 'in these months' : 'this month'}.</Empty>}
           </section>
           <section className="card">
             <h2>Investing & savings vs plan</h2>
             {rowsFor('savings').length ? (
               <div className="meter-list">
-                {rowsFor('savings').map((r) => <Meter key={r.c.id} label={r.c.name} actual={r.actual} budget={r.budget} href={`#transactions?month=${month}&category=${r.c.id}`} />)}
+                {rowsFor('savings').map((r) => <Meter key={r.c.id} label={r.c.name} actual={r.actual} budget={r.budget} href={txLink(r.c.id)} />)}
               </div>
-            ) : <Empty>Nothing invested this month.</Empty>}
+            ) : <Empty>Nothing invested {averaging ? 'in these months' : 'this month'}.</Empty>}
           </section>
           <section className="card">
             <div className="card-head"><h2>Net worth</h2><a href="#networth" className="small">Details →</a></div>

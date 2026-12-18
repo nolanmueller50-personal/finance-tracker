@@ -171,6 +171,13 @@ legend { font-weight: 600; padding: 0 0.3rem; }
 .kv dt { color: var(--text-secondary); }
 .kv dd { margin: 0; text-align: right; }
 
+.head-controls { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface-1); }
+.segmented button { border: none; border-radius: 0; background: transparent; min-height: 34px; padding: 0.3rem 0.7rem; font-size: 0.85rem; color: var(--text-secondary); }
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.period-note { margin: -0.4rem 0 0; }
+.small-btn { min-height: 32px; padding: 0.2rem 0.65rem; font-size: 0.85rem; }
 .month-picker { display: flex; align-items: center; gap: 0.5rem; }
 .month-picker strong { min-width: 9.5em; text-align: center; }
 .month-picker .icon-btn { font-size: 1.4rem; line-height: 1; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }

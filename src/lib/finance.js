@@ -87,6 +87,29 @@ export function monthlySummary(transactions, categoriesById) {
   return months;
 }
 
+/**
+ * Average per month over several months of a monthlySummary(). Months with no
+ * transactions count as zero, so pass only months the tracker covers.
+ * Returns the same shape as one month, plus `count` (how many months were averaged).
+ */
+export function averageSummary(summary, monthKeys) {
+  const count = monthKeys.length || 1;
+  const byCategory = new Map();
+  const totals = { income: 0, expense: 0, savings: 0, uncategorizedCount: 0 };
+  for (const key of monthKeys) {
+    const m = summary.get(key);
+    if (!m) continue;
+    for (const [id, v] of m.byCategory) byCategory.set(id, (byCategory.get(id) || 0) + v);
+    for (const k of Object.keys(totals)) totals[k] += m[k];
+  }
+  for (const [id, v] of byCategory) byCategory.set(id, round2(v / count));
+  const income = round2(totals.income / count);
+  const expense = round2(totals.expense / count);
+  const savings = round2(totals.savings / count);
+  const net = round2(income - expense);
+  return { byCategory, income, expense, savings, net, afterSavings: round2(net - savings), uncategorizedCount: totals.uncategorizedCount, count: monthKeys.length };
+}
+
 /** Budget amount per category id, from the budget line items. */
 export function budgetByCategory(items) {
   const map = new Map();
