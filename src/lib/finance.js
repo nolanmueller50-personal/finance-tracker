@@ -1,0 +1,129 @@
+import { round2 } from './money.js';
+
+/**
+ * Category kinds decide how a category counts in the totals, matching the Excel sheet:
+ *  income   - Total Income (payroll, dividends, refunds)
+ *  expense  - Total Expense
+ *  savings  - Total Investment: money moved to savings/investments minus money taken back out
+ *  ignore   - not counted anywhere (opening deposits, moving money between your own accounts)
+ */
+export const CATEGORY_KINDS = [
+  { value: 'expense', label: 'Expense' },
+  { value: 'income', label: 'Income' },
+  { value: 'savings', label: 'Savings / investing' },
+  { value: 'ignore', label: 'Not counted (transfers)' },
+];
+
+export const DEFAULT_CATEGORIES = [
+  ['Paycheck', 'income'], ['MISC Income', 'income'], ['Dividend', 'income'],
+  ['Rent', 'expense'], ['Utilities', 'expense'], ['Groceries', 'expense'], ['Restaurants', 'expense'],
+  ['Gas', 'expense'], ['Auto', 'expense'], ['Insurance', 'expense'], ['Phone', 'expense'],
+  ['Health', 'expense'], ['Personal Care', 'expense'], ['Clothing', 'expense'], ['Household', 'expense'],
+  ['Entertainment', 'expense'], ['Donation', 'expense'], ['Misc Expense', 'expense'],
+  ['Investment', 'savings'], ['Reduction of Savings', 'savings'],
+  ['Transfer', 'ignore'],
+].map(([name, kind], i) => ({ name, kind, sort_order: i }));
+
+/** A best guess for a category name seen for the first time in an imported file. */
+export function guessKind(name) {
+  const n = name.toLowerCase();
+  if (/payroll|paycheck|salary|income|dividend|interest|refund|wages|bonus/.test(n)) return 'income';
+  if (/invest|savings|401k|ira|roth|hsa|brokerage/.test(n)) return 'savings';
+  if (/transfer|initial deposit|opening/.test(n)) return 'ignore';
+  return 'expense';
+}
+
+export const ACCOUNT_TYPES = [
+  { value: 'checking', label: 'Checking', group: 'cash' },
+  { value: 'savings', label: 'Savings', group: 'cash' },
+  { value: 'cash', label: 'Cash', group: 'cash' },
+  { value: 'investment', label: 'Investment / brokerage', group: 'investments' },
+  { value: 'retirement', label: 'Retirement (401k, IRA, Roth)', group: 'investments' },
+  { value: 'hsa', label: 'HSA', group: 'investments' },
+  { value: 'property', label: 'Home / land / property', group: 'property' },
+  { value: 'other_asset', label: 'Other asset', group: 'investments' },
+  { value: 'credit_card', label: 'Credit card', group: 'debt' },
+  { value: 'loan', label: 'Loan (car, student, personal)', group: 'debt' },
+  { value: 'other_debt', label: 'Other debt', group: 'debt' },
+  { value: 'mortgage', label: 'Mortgage', group: 'mortgage' },
+];
+
+export const NET_WORTH_GROUPS = [
+  { key: 'cash', label: 'Cash', total: 'Total cash' },
+  { key: 'investments', label: 'Investments', total: 'Total investments' },
+  { key: 'property', label: 'Property', total: 'Total property' },
+  { key: 'debt', label: 'Debt (non-property)', total: 'Total debt' },
+  { key: 'mortgage', label: 'Mortgage', total: 'Total mortgage' },
+];
+
+export const accountGroup = (type) => ACCOUNT_TYPES.find((t) => t.value === type)?.group || 'cash';
+
+/** How much a transaction adds to its category's total, shown as a positive number for normal activity. */
+export function signedForKind(amount, kind) {
+  return kind === 'income' ? Number(amount) : -Number(amount);
+}
+
+/**
+ * Totals per month, like the SUMIFS grid in the Excel sheet.
+ * Returns Map(monthKey -> { byCategory: Map(categoryId -> amount), income, expense, savings, net, afterSavings, uncategorized, uncategorizedCount })
+ */
+export function monthlySummary(transactions, categoriesById) {
+  const months = new Map();
+  for (const t of transactions) {
+    const key = t.date.slice(0, 7);
+    if (!months.has(key)) months.set(key, { byCategory: new Map(), income: 0, expense: 0, savings: 0, uncategorized: 0, uncategorizedCount: 0 });
+    const m = months.get(key);
+    const cat = t.category_id ? categoriesById.get(t.category_id) : null;
+    if (!cat) { m.uncategorized += Number(t.amount); m.uncategorizedCount++; continue; }
+    if (cat.kind === 'ignore') continue;
+    const v = signedForKind(t.amount, cat.kind);
+    m.byCategory.set(cat.id, round2((m.byCategory.get(cat.id) || 0) + v));
+    m[cat.kind] = round2(m[cat.kind] + v);
+  }
+  for (const m of months.values()) {
+    m.net = round2(m.income - m.expense);
+    m.afterSavings = round2(m.net - m.savings);
+  }
+  return months;
+}
+
+/** Budget amount per category id, from the budget line items. */
+export function budgetByCategory(items) {
+  const map = new Map();
+  for (const it of items) {
+    if (!it.category_id) continue;
+    map.set(it.category_id, round2((map.get(it.category_id) || 0) + Number(it.amount)));
+  }
+  return map;
+}
+
+/**
+ * Net worth for one snapshot. balances: Map(accountId -> balance), accounts: [{ id, type }].
+ * Debts and mortgages are entered as positive amounts owed.
+ */
+export function netWorth(balances, accounts) {
+  const groups = { cash: 0, investments: 0, property: 0, debt: 0, mortgage: 0 };
+  for (const a of accounts) {
+    const b = balances.get(a.id);
+    if (b === undefined || b === null) continue;
+    groups[accountGroup(a.type)] += Number(b);
+  }
+  for (const k of Object.keys(groups)) groups[k] = round2(groups[k]);
+  const nonProperty = round2(groups.cash + groups.investments - groups.debt);
+  const total = round2(nonProperty + groups.property - groups.mortgage);
+  return { ...groups, nonProperty, total };
+}
+
+/**
+ * The snapshot each one is compared against for "since start of year", as in the
+ * Excel sheet: the latest snapshot on or before January 1 of that snapshot's year
+ * (a January 1 snapshot is compared with the year before).
+ */
+export function yearStartBaseline(snapshot, snapshots) {
+  const jan1 = `${snapshot.date.slice(0, 4)}-01-01`;
+  let best = null;
+  for (const s of snapshots) {
+    if (s.date < snapshot.date && s.date <= jan1 && (!best || s.date > best.date)) best = s;
+  }
+  return best;
+}

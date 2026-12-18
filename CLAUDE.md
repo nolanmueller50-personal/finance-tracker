@@ -1,0 +1,73 @@
+# Finance Tracker
+
+A free personal finance tracker for Nolan's household and siblings. Replaces an Excel workbook
+with three sheets: net-worth snapshots ("General tracking"), categorized bank transactions with a
+monthly SUMIFS grid, and a grouped monthly budget.
+
+- **Live site:** https://nolanmueller50-personal.github.io/finance-tracker/
+- **Stack:** Vite + React (plain JS/JSX, no router library), Supabase (auth + Postgres), GitHub Pages.
+- **Deploy:** push to `main` → `.github/workflows/deploy.yml` runs lint, tests and build, then publishes `dist/`.
+
+## Rules (do not break)
+
+1. **Each user sees only their own data.** Every table has `user_id` (default `auth.uid()`) and an RLS
+   policy `user_id = auth.uid()` for select/insert/update/delete. Child tables reference parents by
+   `(id, user_id)` composite foreign keys so rows can't point at another user's account/category.
+   Any new table must follow the same pattern in `supabase/schema.sql`.
+2. **Never use the `service_role` / secret key** anywhere: not in code, `.env`, CI, or scripts.
+   The app only uses the publishable (anon) key, which is safe to ship to browsers.
+3. **No financial or personal data in git** (the repo is public). `.gitignore` excludes `*.csv`, `*.xlsx`,
+   `data/`, `.env`. Test fixtures must be made-up data. The one-time Excel import script lives in
+   `data/` (local only, never committed).
+4. Mobile-friendly: every page must work at 375px wide (bottom nav, card rows).
+
+## Config
+
+- `.env` (git-ignored): `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`. Template: `.env.example`.
+- CI reads the same two names from GitHub repository **variables** (not secrets; they're public).
+- Vite `base` is `/finance-tracker/` (GitHub Pages project path). Pages use hash URLs (`#transactions`).
+- Supabase → Authentication → URL Configuration: Site URL must be the live site so confirmation and
+  password-reset emails link back to it.
+
+## Data model (supabase/schema.sql)
+
+| Table | Purpose |
+|---|---|
+| `accounts` | name, `type` (checking, savings, retirement, hsa, property, credit_card, loan, mortgage, …). Type decides the net-worth group (`ACCOUNT_TYPES` in `src/lib/finance.js`). |
+| `transactions` | signed `amount` (negative = money out), raw bank `description`, short `payee` label, `category_id`, `note`, `fingerprint` (unique per account, for de-duplication), `import_batch_id` (undo). |
+| `categories` | `kind`: `income`, `expense`, `savings` (net moved to savings/investments), `ignore` (transfers). |
+| `category_rules` | `pattern` (upper-case text contained in description) → `payee` + `category_id`. Longest match wins. Learned automatically when the user categorizes. |
+| `budget_items` | monthly line items in groups, optionally linked to a category for budget-vs-actual. |
+| `net_worth_snapshots` + `snapshot_balances` | dated balances per account, plus income note, notes, goals text. |
+| `import_batches` | one per import; deleting it cascades to its transactions (Undo). |
+| `import_profiles` | remembered column mapping per bank file layout (`header_signature`). |
+| `settings` | `retirement_goal`. |
+
+## Totals must match the Excel sheet
+
+- Income = sum of income-category amounts. Expense = −sum of expense-category amounts (refunds reduce it).
+- Invested = −sum of savings-category amounts ("Investment" minus "Reduction of Savings").
+- Net money = income − expense. Net worth (not counting property) = cash + investments − debt;
+  total = that + property − mortgage. "Since start of year" compares with the latest snapshot on or before Jan 1.
+- Logic lives in `src/lib/finance.js`, tested in `src/lib/lib.test.js`.
+
+## Importing statements (src/lib/importers)
+
+`readFile.js` (CSV via papaparse, XLSX via read-excel-file, OFX/QFX/QBO) → `detect.js` (find header row,
+guess column mapping: signed amount / amount + Debit-Credit column / split debit & credit) → user confirms
+→ `normalize.js` (`applyMapping`) → `fingerprint.js` → review screen → insert with
+`upsert(..., { ignoreDuplicates: true })`. `merchant.js` turns descriptions into merchant keys for rules.
+
+## Commands
+
+- `npm run dev` – local dev server (http://localhost:5173/finance-tracker/)
+- `npm test` – Vitest unit tests · `npm run lint` – ESLint · `npm run build` – production build
+- `node data/excel-to-sql.mjs "<workbook.xlsx>" <email>` – one-time history import SQL (local only; script and output are git-ignored)
+
+## Code style
+
+Plain JS + JSX, function components and hooks, no UI library. Shared state in `src/data/DataContext.jsx`.
+Dates are `YYYY-MM-DD` strings (never `new Date(str)` for display). Money formatting in `src/lib/money.js`.
+Chart colors and meters follow the CSS tokens in `src/styles.css` (light and dark mode).
+On Windows, edit files with the editor tools rather than PowerShell `Get-Content`/`Set-Content`,
+which mangle UTF-8 characters.

@@ -1,0 +1,221 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useData } from '../data/DataContext.jsx';
+import { accountGroup, NET_WORTH_GROUPS, netWorth, yearStartBaseline } from '../lib/finance.js';
+import { formatDate, todayISO } from '../lib/dates.js';
+import { money0, parseAmount, percent } from '../lib/money.js';
+import { loadSnapshots } from '../lib/queries.js';
+import { check, supabase } from '../lib/supabase.js';
+import { Empty, Modal, Notice } from '../components/ui.jsx';
+import { LineChart } from '../components/LineChart.jsx';
+import { Meter } from '../components/Meter.jsx';
+
+export function NetWorth() {
+  const { accounts, settings, userId } = useData();
+  const [snapshots, setSnapshots] = useState(null);
+  const [editing, setEditing] = useState(null); // snapshot or {} for new
+  const [error, setError] = useState('');
+  const goal = Number(settings?.retirement_goal) || 0;
+
+  const load = useCallback(() => loadSnapshots().then(setSnapshots).catch((e) => setError(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+
+  const computed = useMemo(() => (snapshots || []).map((s, i, all) => {
+    const nw = netWorth(s.balances, accounts);
+    const prev = i > 0 ? netWorth(all[i - 1].balances, accounts) : null;
+    const base = yearStartBaseline(s, all);
+    const baseNw = base ? netWorth(base.balances, accounts) : null;
+    return {
+      ...s, nw,
+      change: prev ? nw.nonProperty - prev.nonProperty : null,
+      changePct: prev && prev.nonProperty ? (nw.nonProperty - prev.nonProperty) / Math.abs(prev.nonProperty) : null,
+      ytd: baseNw ? nw.nonProperty - baseNw.nonProperty : null,
+      ytdPct: baseNw && baseNw.nonProperty ? (nw.nonProperty - baseNw.nonProperty) / Math.abs(baseNw.nonProperty) : null,
+    };
+  }), [snapshots, accounts]);
+
+  if (error) return <Notice kind="error">{error}</Notice>;
+  if (!snapshots) return <div className="loading-screen">Loading…</div>;
+
+  const latest = computed.at(-1);
+  const newest = [...computed].reverse();
+  const hasProperty = computed.some((c) => c.nw.property || c.nw.mortgage);
+  const shownAccounts = accounts.filter((a) => !a.archived || snapshots.some((s) => s.balances.has(a.id)));
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Net worth</h1>
+        <button className="primary" disabled={!accounts.length} onClick={() => setEditing({})}>+ Update balances</button>
+      </div>
+
+      {!accounts.length && <Notice kind="info">Add your accounts first in <a href="#settings">Settings</a> (checking, savings, retirement, loans, property…).</Notice>}
+
+      {latest ? (
+        <>
+          <section className="tiles">
+            <div className="tile"><div className="tile-label">Net worth (not counting property)</div><div className="tile-value">{money0(latest.nw.nonProperty)}</div><div className="tile-sub">as of {formatDate(latest.date)}</div></div>
+            {hasProperty && <div className="tile"><div className="tile-label">Total net worth</div><div className="tile-value">{money0(latest.nw.total)}</div></div>}
+            <div className="tile"><div className="tile-label">Since last update</div><div className="tile-value">{signed(latest.change)}</div><div className="tile-sub">{percent(latest.changePct)}</div></div>
+            <div className="tile"><div className="tile-label">Since start of year</div><div className="tile-value">{signed(latest.ytd)}</div><div className="tile-sub">{percent(latest.ytdPct)}</div></div>
+          </section>
+
+          {goal > 0 && (
+            <section className="card">
+              <Meter label={`${percent(latest.nw.nonProperty / goal)} of the way to your ${money0(goal)} retirement goal`} actual={latest.nw.nonProperty} budget={goal} hideFigure />
+            </section>
+          )}
+
+          {computed.length > 1 && (
+            <section className="card">
+              <h2>Over time</h2>
+              <LineChart label="Net worth over time" series={[
+                { name: 'Net worth (not counting property)', color: 'var(--series-1)', values: computed.map((c) => ({ date: c.date, value: c.nw.nonProperty })) },
+                ...(hasProperty ? [{ name: 'Total net worth', color: 'var(--series-2)', values: computed.map((c) => ({ date: c.date, value: c.nw.total })) }] : []),
+              ]} />
+            </section>
+          )}
+
+          <section className="card">
+            <h2>History</h2>
+            <p className="muted small">Click a date to edit that update.</p>
+            <div className="table-scroll">
+              <table className="grid">
+                <thead>
+                  <tr>
+                    <th scope="col">Account</th>
+                    {newest.map((s) => <th scope="col" key={s.id} className="num"><button className="link" onClick={() => setEditing(s)}>{formatDate(s.date)}</button></th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {NET_WORTH_GROUPS.map((g) => {
+                    const list = shownAccounts.filter((a) => accountGroup(a.type) === g.key);
+                    if (!list.length) return null;
+                    return [
+                      ...list.map((a) => (
+                        <tr key={a.id}>
+                          <th scope="row">{a.name}</th>
+                          {newest.map((s) => <td key={s.id} className="num">{s.balances.has(a.id) ? money0(s.balances.get(a.id)) : <span className="muted">–</span>}</td>)}
+                        </tr>
+                      )),
+                      <tr key={g.key} className="total-row">
+                        <th scope="row">{g.total}</th>
+                        {newest.map((s) => <td key={s.id} className="num">{money0(s.nw[g.key])}</td>)}
+                      </tr>,
+                    ];
+                  })}
+                  <tr className="total-row strong">
+                    <th scope="row">Net worth (not counting property)</th>
+                    {newest.map((s) => <td key={s.id} className="num">{money0(s.nw.nonProperty)}</td>)}
+                  </tr>
+                  {hasProperty && (
+                    <tr className="total-row strong">
+                      <th scope="row">Total net worth</th>
+                      {newest.map((s) => <td key={s.id} className="num">{money0(s.nw.total)}</td>)}
+                    </tr>
+                  )}
+                  {goal > 0 && (
+                    <tr><th scope="row">% to retirement goal</th>{newest.map((s) => <td key={s.id} className="num">{percent(s.nw.nonProperty / goal)}</td>)}</tr>
+                  )}
+                  <tr><th scope="row">$ change since previous</th>{newest.map((s) => <td key={s.id} className="num">{signed(s.change)}</td>)}</tr>
+                  <tr><th scope="row">$ change since start of year</th>{newest.map((s) => <td key={s.id} className="num">{signed(s.ytd)}</td>)}</tr>
+                  <tr><th scope="row">% change since start of year</th>{newest.map((s) => <td key={s.id} className="num">{percent(s.ytdPct)}</td>)}</tr>
+                  {[['income_note', 'Income'], ['notes', 'Notes'], ['goals', 'Goals for next year']].map(([field, label]) => (
+                    computed.some((s) => s[field]) && (
+                      <tr key={field} className="text-row">
+                        <th scope="row">{label}</th>
+                        {newest.map((s) => <td key={s.id}>{s[field]}</td>)}
+                      </tr>
+                    )
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : accounts.length > 0 && <Empty>No balances recorded yet. Click "Update balances" to record what's in each account today.</Empty>}
+
+      {editing && (
+        <SnapshotForm snapshot={editing} latest={snapshots.at(-1)} accounts={accounts} userId={userId}
+          onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />
+      )}
+    </>
+  );
+}
+
+const signed = (n) => (n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}${money0(Math.abs(n))}`);
+
+function SnapshotForm({ snapshot, latest, accounts, userId, onClose, onSaved }) {
+  const isNew = !snapshot.id;
+  const source = isNew ? latest : snapshot;
+  const list = accounts.filter((a) => !a.archived || snapshot.balances?.has(a.id));
+  const [date, setDate] = useState(snapshot.date || todayISO());
+  const [values, setValues] = useState(() => Object.fromEntries(list.map((a) => [a.id, source?.balances?.has(a.id) ? String(source.balances.get(a.id)) : ''])));
+  const [text, setText] = useState({ income_note: snapshot.income_note || '', notes: snapshot.notes || '', goals: snapshot.goals || '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const row = { user_id: userId, date, ...text };
+      const snap = isNew
+        ? check(await supabase.from('net_worth_snapshots').insert(row).select().single())
+        : check(await supabase.from('net_worth_snapshots').update(row).eq('id', snapshot.id).select().single());
+      const balances = list
+        .map((a) => ({ account_id: a.id, value: parseAmount(values[a.id]) }))
+        .filter((b) => b.value !== null)
+        .map((b) => ({ user_id: userId, snapshot_id: snap.id, account_id: b.account_id, balance: b.value }));
+      const cleared = list.filter((a) => parseAmount(values[a.id]) === null).map((a) => a.id);
+      if (balances.length) check(await supabase.from('snapshot_balances').upsert(balances, { onConflict: 'snapshot_id,account_id' }));
+      if (!isNew && cleared.length) check(await supabase.from('snapshot_balances').delete().eq('snapshot_id', snap.id).in('account_id', cleared));
+      onSaved();
+    } catch (err) {
+      setError(/duplicate key/.test(err.message) ? 'There is already an update on that date. Pick another date or edit that one.' : err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm(`Delete the update from ${formatDate(snapshot.date)}?`)) return;
+    try {
+      check(await supabase.from('net_worth_snapshots').delete().eq('id', snapshot.id));
+      onSaved();
+    } catch (err) { setError(err.message); }
+  }
+
+  return (
+    <Modal title={isNew ? 'Update balances' : `Edit ${formatDate(snapshot.date)}`} onClose={onClose} wide>
+      <form className="form" onSubmit={save}>
+        <label>Date<input type="date" required value={date} onChange={(e) => setDate(e.target.value)} /></label>
+        <p className="muted small">{isNew && latest ? 'Pre-filled with your last update. Change what moved.' : 'Enter what each account holds.'} Debts and mortgages: enter the amount you owe as a positive number.</p>
+        {NET_WORTH_GROUPS.map((g) => {
+          const group = list.filter((a) => accountGroup(a.type) === g.key);
+          return group.length ? (
+            <fieldset key={g.key}>
+              <legend>{g.label}</legend>
+              <div className="form-grid">
+                {group.map((a) => (
+                  <label key={a.id}>{a.name}
+                    <input inputMode="decimal" value={values[a.id]} placeholder="0" onChange={(e) => setValues({ ...values, [a.id]: e.target.value })} />
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ) : null;
+        })}
+        <label>Income / salary note<input value={text.income_note} onChange={(e) => setText({ ...text, income_note: e.target.value })} /></label>
+        <label>Notes<textarea rows={3} value={text.notes} onChange={(e) => setText({ ...text, notes: e.target.value })} /></label>
+        <label>Goals for next year<textarea rows={2} value={text.goals} onChange={(e) => setText({ ...text, goals: e.target.value })} /></label>
+        <Notice kind="error">{error}</Notice>
+        <div className="form-actions">
+          {!isNew && <button type="button" className="danger" onClick={remove}>Delete</button>}
+          <span className="spacer" />
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button className="primary" disabled={busy}>Save</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
