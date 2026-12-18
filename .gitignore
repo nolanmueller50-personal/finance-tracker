@@ -4,7 +4,7 @@
 *.xls
 *.ofx
 *.qfx
-data/
+/data/
 
 # Secrets
 .env
