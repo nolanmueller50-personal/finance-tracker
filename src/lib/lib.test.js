@@ -12,6 +12,7 @@ import { averageSummary, DEFAULT_CATEGORIES, findCategory, guessAccountType, gue
 import { groupByStore } from './rules.js';
 import { itemsToLines, parseStatementLines } from './importers/pdfText.js';
 import { starterMatch } from './starterRules.js';
+import { balanceForAccount, carriedBalances, endingBalanceFromRows, laterGaps, planBalanceUpdate } from './balances.js';
 
 describe('parseAmount', () => {
   it.each([
@@ -365,5 +366,82 @@ describe('new-user helpers 2', () => {
     ];
     const s = suggestBudget(monthlySummary(tx, byId), ['2026-11', '2026-10'], cats, [{ category_id: 'r', amount: 1200 }]);
     expect(s.map((x) => [x.category.name, x.amount])).toEqual([['Paycheck', 4900], ['Groceries', 460]]);
+  });
+});
+
+describe('statement ending balances for net worth', () => {
+  it('reads the ledger balance from OFX', () => {
+    const ofx = `OFXHEADER:100
+<OFX><CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS><BANKTRANLIST>
+<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261210<TRNAMT>-54.21<FITID>1<NAME>TARGET
+</BANKTRANLIST><LEDGERBAL><BALAMT>-523.10<DTASOF>20261214120000</LEDGERBAL><AVAILBAL><BALAMT>4476.90<DTASOF>20261214</AVAILBAL></CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>`;
+    expect(parseOfx(ofx).endingBalance).toEqual({ amount: -523.1, date: '2026-12-14' });
+    expect(parseOfx('<OFX><STMTTRN><DTPOSTED>20261201<TRNAMT>-1.00<NAME>X</OFX>').endingBalance).toBeNull();
+  });
+
+  it('reads the ending balance line of a PDF, dated at the statement end', () => {
+    const lines = [
+      'Statement Period: 11/15/2026 through 12/14/2026',
+      'Beginning Balance $1,250.00',
+      '11/17  ACME CORP PAYROLL  2,450.00  3,700.00',
+      '12/12  NETFLIX.COM  15.49  3,684.51',
+      'Ending Balance $3,684.51',
+    ];
+    expect(parseStatementLines(lines, '2026-12-18').ending).toEqual({ amount: 3684.51, date: '2026-12-14' });
+  });
+
+  it('falls back to the running balance, or nothing, in a PDF', () => {
+    const lines = ['Beginning Balance  500.00', '11/03  KROGER  20.00  480.00', '11/05  PAYROLL  100.00  580.00'];
+    expect(parseStatementLines(lines, '2026-12-18').ending).toEqual({ amount: 580, date: '2026-11-05' });
+    expect(parseStatementLines(['11/03  KROGER  20.00'], '2026-12-18').ending).toBeNull();
+  });
+
+  it('takes the newest running balance from a Balance column, either file order', () => {
+    const csv = `Details,Posting Date,Description,Amount,Type,Balance
+CREDIT,12/15/2026,PAYROLL,2450.00,ACH_CREDIT,4312.55
+DEBIT,12/15/2026,KROGER,-86.19,DEBIT_CARD,1862.55
+DEBIT,12/14/2026,SHELL,-41.02,DEBIT_CARD,1948.74
+`;
+    const rows = parseCsvText(csv);
+    const m = guessMapping(rows[0], rows.slice(1));
+    expect(m.balance).toBe(5);
+    const { rows: out } = applyMapping(rows.slice(1), m);
+    expect(endingBalanceFromRows(out)).toEqual({ amount: 4312.55, date: '2026-12-15' });
+    expect(endingBalanceFromRows([...out].reverse())).toEqual({ amount: 4312.55, date: '2026-12-15' });
+    expect(endingBalanceFromRows(out.map((r) => ({ ...r, balance: null })))).toBeNull();
+  });
+
+  it('stores debts as the amount owed', () => {
+    expect(balanceForAccount(-523.1, 'credit_card')).toBe(523.1);
+    expect(balanceForAccount(523.1, 'credit_card')).toBe(523.1);
+    expect(balanceForAccount(-12.5, 'checking')).toBe(-12.5);
+    expect(balanceForAccount(-180000, 'mortgage')).toBe(180000);
+  });
+
+  it('adds to a nearby update or starts one that carries the other accounts over', () => {
+    const snaps = [
+      { id: 'a', date: '2026-10-31', balances: new Map([['chk', 900], ['ira', 5000], ['hsa', 0]]) },
+      { id: 'b', date: '2026-11-30', balances: new Map([['chk', 1000], ['ira', 5200], ['hsa', 300]]) },
+    ];
+    expect(planBalanceUpdate(snaps, '2026-12-04').target.id).toBe('b');
+    expect(planBalanceUpdate(snaps, '2026-11-02').target.id).toBe('a');
+    const plan = planBalanceUpdate(snaps, '2026-12-14');
+    expect(plan).toEqual({ target: null, carryFrom: snaps[1] });
+    const accounts = [{ id: 'chk' }, { id: 'ira' }, { id: 'hsa', archived: true }];
+    expect(carriedBalances(plan.carryFrom, accounts, new Set(['chk']))).toEqual([{ account_id: 'ira', balance: 5200 }]);
+    expect(planBalanceUpdate([], '2026-12-14')).toEqual({ target: null, carryFrom: null });
+    expect(planBalanceUpdate(snaps, '2026-01-01').carryFrom).toBeNull();
+  });
+
+  it('carries a balance into newer updates that lack the account', () => {
+    const snaps = [
+      { id: 'a', date: '2026-10-31', balances: new Map([['ira', 1]]) },
+      { id: 'b', date: '2026-11-30', balances: new Map([['ira', 1]]) },
+      { id: 'c', date: '2026-12-31', balances: new Map([['ira', 1], ['chk', 5]]) },
+      { id: 'd', date: '2027-01-31', balances: new Map([['ira', 1]]) },
+    ];
+    expect(laterGaps(snaps, '2026-10-31', 'chk').map((s) => s.id)).toEqual(['b']);
+    expect(laterGaps(snaps, '2026-12-31', 'chk').map((s) => s.id)).toEqual(['d']);
+    expect(laterGaps(snaps, '2026-10-31', 'ira')).toEqual([]);
   });
 });

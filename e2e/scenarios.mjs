@@ -196,6 +196,73 @@ const scenarios = {
     await browser.close();
   },
 
+  /** Statement ending balances go into net worth after each import. */
+  async balances() {
+    const S = 'balances';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const prompt = page.locator('section.add-networth');
+    const addBalance = async (label) => {
+      await prompt.waitFor();
+      const text = (await prompt.innerText()).replace(/\s+/g, ' ');
+      note(S, 'info', `${label}: ${text}`);
+      await prompt.getByRole('button', { name: /to net worth/ }).click();
+      await page.locator('.notice.success').filter({ hasText: 'Added to net worth' }).waitFor();
+      return text;
+    };
+
+    // A retirement account typed in by hand at the end of November.
+    await go(page, 'networth');
+    await page.getByRole('button', { name: '+ Update balances' }).click();
+    const dialog = page.locator('dialog');
+    await dialog.getByLabel('Date').fill('2026-11-30');
+    await dialog.getByRole('button', { name: /\+ Add (an|another) account/ }).click();
+    await dialog.getByLabel('Account name').fill('Roth IRA');
+    await dialog.getByLabel('Account type').selectOption('retirement');
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+    await dialog.getByLabel('Roth IRA', { exact: true }).fill('10000');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 1. A CSV with a Balance column: starts a new update, Roth carried over.
+    const r1 = await importFile(page, {
+      newAccount: { name: 'Chase Checking', type: 'checking' }, file: fixture('chase-checking.csv'),
+      beforeContinue: async (p) => shot(p, `${S}-1-mapping`),
+    });
+    note(S, 'info', `chase → ${r1.error || r1.result}`);
+    await shot(page, `${S}-2-prompt`);
+    const t1 = await addBalance('chase');
+    if (!/4,312\.55/.test(t1) && !/4312\.55/.test(t1)) note(S, 'bug', 'Chase ending balance should be 4,312.55');
+    if (!/carry over from Nov 30, 2026/.test(t1)) note(S, 'bug', 'expected a new update carrying over Nov 30');
+
+    // 2. OFX on the same day: goes into that update.
+    await importFile(page, { newAccount: { name: 'CU Savings', type: 'savings' }, file: fixture('credit-union.ofx') });
+    const t2 = await addBalance('ofx');
+    if (!/Goes into your balance update of Dec 15, 2026/.test(t2)) note(S, 'bug', 'OFX balance should join the Dec 15 update');
+
+    // 3. The next month's download: a new update, everything else carried over.
+    await importFile(page, { account: 'Chase Checking', file: fixture('chase-checking-next.csv') });
+    const t3 = await addBalance('chase next');
+    if (!/new balance update on Dec 29, 2026/.test(t3)) note(S, 'bug', 'expected a new Dec 29 update');
+
+    // 4. A PDF statement: its "Ending Balance" line.
+    await importFile(page, { newAccount: { name: 'Everyday Checking', type: 'checking' }, file: fixture('bank-statement.pdf') });
+    const t5 = await addBalance('pdf');
+    if (!/4187\.25|4,187\.25/.test(t5)) note(S, 'bug', 'PDF ending balance should be 4,187.25');
+
+    await go(page, 'networth');
+    await shot(page, `${S}-3-networth`);
+    const history = (await page.locator('table.grid').innerText()).replace(/\s+/g, ' ');
+    note(S, 'info', `history: ${history.slice(0, 400)}`);
+    const tiles = (await page.locator('.tiles').innerText()).replace(/\s+/g, ' ');
+    note(S, 'info', `tiles: ${tiles}`);
+    // Dec 29: checking 6,120.11 + savings 4,254.12 + Roth 10,000 + Everyday Checking 4,187.25
+    // (the Dec 14 PDF joins the Dec 15 update and is carried forward to Dec 29).
+    if (!/\$24,561/.test(tiles)) note(S, 'bug', `expected latest net worth $24,561, got: ${tiles}`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
   /** A bank outside the US: semicolons, day-first dates, 1.234,56 amounts, info lines on top. */
   async abroad() {
     const S = 'abroad';

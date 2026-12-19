@@ -27,7 +27,18 @@ export function parseOfx(text) {
     });
   }
   const acct = text.match(/<ACCTID>([^<\r\n]*)/i);
-  return { transactions, accountHint: acct ? acct[1].trim().slice(-4) : '' };
+  return { transactions, accountHint: acct ? acct[1].trim().slice(-4) : '', endingBalance: ledgerBalance(text, transactions) };
+}
+
+/** The balance the bank reports (<LEDGERBAL>), as { amount, date }, or null. */
+function ledgerBalance(text, transactions) {
+  const block = text.match(/<LEDGERBAL>([\s\S]*?)(?:<\/LEDGERBAL>|<AVAILBAL>|<\/STMTRS>|<\/CCSTMTRS>|$)/i);
+  if (!block) return null;
+  const amount = parseAmount(block[1].match(/<BALAMT>([^<\r\n]*)/i)?.[1]?.trim());
+  if (amount === null) return null;
+  const asOf = parseDate((block[1].match(/<DTASOF>([^<\r\n]*)/i)?.[1] || '').trim().slice(0, 8), 'ymd');
+  const last = transactions.map((t) => t.date).sort().at(-1);
+  return { amount, date: asOf || last || null };
 }
 
 function decode(s) {

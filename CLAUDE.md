@@ -61,6 +61,9 @@ PDF statements: `pdf.js` (pdfjs-dist, loaded only for PDFs) extracts lines, `pdf
 Date/Description/Amount table (sign from written sign → running balance → section heading) that goes through the
 normal mapping step. Files with an Account column (Mint/Monarch) are split per account in `Import.jsx`, creating
 new accounts on import; there is one `import_batches` row per account.
+Ending balances (OFX `LEDGERBAL`, a PDF "Ending/New balance" line or running balance, a CSV Balance column) are offered
+after the import by `AddToNetWorth.jsx`: `planBalanceUpdate` in `src/lib/balances.js` puts them into a balance update
+within 7 days or starts one that carries the other open accounts over; newer updates missing that account get it too.
 
 ## Getting started & helpers
 

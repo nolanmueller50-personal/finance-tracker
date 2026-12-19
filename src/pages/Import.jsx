@@ -12,6 +12,8 @@ import { money } from '../lib/money.js';
 import { check, fetchAll, inChunks, supabase } from '../lib/supabase.js';
 import { Amount, CategorySelect, Empty, Notice } from '../components/ui.jsx';
 import { NewAccount } from '../components/NewAccount.jsx';
+import { AddToNetWorth } from '../components/AddToNetWorth.jsx';
+import { balanceForAccount, endingBalanceFromRows } from '../lib/balances.js';
 
 const PREVIEW_ROWS = 6;
 
@@ -70,12 +72,12 @@ export function ImportPage() {
         if (!read.transactions.length) throw new Error('No transactions were found in this file.');
         if (!accountId) throw new Error('Choose which account this file is for (above), then pick the file again.');
         setSource({ kind: 'ofx', fileName: file.name, transactions: read.transactions });
-        await buildReview(read.transactions, file.name, null);
+        await buildReview(read.transactions, file.name, null, null, read.endingBalance);
       } else {
         const sheets = read.sheets.filter((s) => s.rows.length);
         if (!sheets.length) throw new Error('This file is empty.');
         const best = Math.max(0, sheets.findIndex((s) => /transaction/i.test(s.name) && findHeaderRow(s.rows) >= 0));
-        setSource(await prepareSheet({ kind: 'table', pdf: Boolean(read.pdf), fileName: file.name, sheets }, best));
+        setSource(await prepareSheet({ kind: 'table', pdf: Boolean(read.pdf), endingBalance: read.endingBalance || null, fileName: file.name, sheets }, best));
       }
     } catch (err) {
       setError(err.message);
@@ -101,6 +103,9 @@ export function ImportPage() {
     if (!mapping) {
       mapping = guessMapping(headers, dataRows.slice(0, 40));
       mapping.flipSign = guessFlip(mapping, dataRows.slice(0, 40), account?.type);
+    } else if (mapping.balance === undefined) {
+      // Saved before the balance column was read.
+      mapping = { ...mapping, balance: guessMapping(headers, dataRows.slice(0, 40)).balance };
     }
     if (mapping.account === undefined) mapping = { ...mapping, account: -1 };
     return { ...src, sheetIndex, headerRow, headers, dataRows, signature, mapping, remembered, accountMatch: {} };
@@ -109,8 +114,9 @@ export function ImportPage() {
   /**
    * match: for files with an Account column, where each named account goes
    * (see resolveAccountMatch); otherwise every row goes to the chosen account.
+   * ending: the statement's closing balance { amount, date } when the file states it (OFX, PDF).
    */
-  async function buildReview(allRows, fileName, errors, match = null) {
+  async function buildReview(allRows, fileName, errors, match = null, ending = null) {
     errors = [...(errors || [])];
     const keyFor = (r) => {
       const m = match && r.accountName ? match[r.accountName] : null;
@@ -146,6 +152,11 @@ export function ImportPage() {
       }
       return { key, isNew: false, name: accounts.find((a) => a.id === key)?.name || 'Account' };
     });
+    // Ending balances, for net worth: stated by the file, or the last running balance per account.
+    const balances = [...byAccount].map(([key, idx]) => {
+      const b = byAccount.size === 1 && ending ? ending : endingBalanceFromRows(idx.map((i) => rows[i]));
+      return b && b.date ? { key, ...b } : null;
+    }).filter(Boolean);
     const newCats = new Map();
     const renamed = new Map(); // bank's category name -> the user's category it was matched to
 
@@ -169,7 +180,7 @@ export function ImportPage() {
       }
       return { ...r, key: i, fingerprint: fps[i], duplicate: existing.has(`${r.accountKey}|${fps[i]}`), category_id, newCategory, payee };
     });
-    setReview({ rows: out, errors, newCategories: [...newCats.values()], renamed: [...renamed], fileName, accounts: accountList });
+    setReview({ rows: out, errors, newCategories: [...newCats.values()], renamed: [...renamed], fileName, accounts: accountList, balances });
   }
 
   async function continueToReview() {
@@ -177,7 +188,7 @@ export function ImportPage() {
     setBusy(true);
     try {
       const { rows, errors } = applyMapping(source.dataRows, source.mapping, source.headerRow + 2);
-      await buildReview(rows, source.fileName, errors, source.mapping.account >= 0 ? resolveAccountMatch(source, accounts) : null);
+      await buildReview(rows, source.fileName, errors, source.mapping.account >= 0 ? resolveAccountMatch(source, accounts) : null, source.endingBalance);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -252,6 +263,11 @@ export function ImportPage() {
         rules: fresh.length,
         month: months.at(-1),
         newAccounts: review.accounts.filter((a) => a.isNew && accountIds.has(a.key)).map((a) => a.name),
+        balances: review.balances.filter((b) => accountIds.has(b.key)).map((b) => {
+          const info = review.accounts.find((a) => a.key === b.key);
+          const type = info.isNew ? info.type : accounts.find((a) => a.id === b.key)?.type;
+          return { accountId: accountIds.get(b.key), name: info.name, type, amount: balanceForAccount(b.amount, type), date: b.date };
+        }),
       });
       setSource(null);
       setReview(null);
@@ -306,6 +322,10 @@ export function ImportPage() {
             ? <a href="#categorize">Categorize the {result.uncategorized} new ones by store →</a>
             : result.month && <a href={`#transactions?month=${result.month}`}>See them →</a>}
         </Notice>
+      )}
+
+      {result?.balances?.length > 0 && (
+        <AddToNetWorth key={`networth-${historyKey}`} balances={result.balances} accounts={accounts} userId={userId} />
       )}
 
       {source?.kind === 'table' && !review && (
@@ -434,6 +454,7 @@ function MappingStep({ source, busy, accounts, accountId, setAccountId, onChange
         {colSelect('checkNumber', 'Check number', true)}
         {colSelect('note', 'Note / memo', true)}
         {colSelect('account', 'Account name (files with several accounts)', true)}
+        {!source.pdf && colSelect('balance', 'Balance (for net worth)', true)}
       </div>
 
       <h3>Preview</h3>

@@ -67,6 +67,7 @@ const ONE_AMOUNT = new RegExp(AMOUNT, 'gi');
 const CREDIT_HEADING = /deposit|credit|addition|money in|incoming|payments? received/i;
 const DEBIT_HEADING = /withdrawal|debit|subtraction|checks? paid|purchase|charges|fees|money out|outgoing|card activity|spending/i;
 const OPENING = /beginning balance|opening balance|previous balance|balance forward|starting balance/i;
+const ENDING = /ending balance|closing balance|new balance|statement balance/i;
 const SKIP = /ending balance|closing balance|new balance|^total|subtotal|daily balance|balance summary/i;
 
 /** Parse "1,234.56", "(12.00)", "-$5.00", "12.00 CR"; returns { value, explicit } where explicit says the sign was written. */
@@ -84,7 +85,9 @@ function readAmount(token) {
 
 /**
  * Find transactions in the lines of a statement.
- * Returns { rows: [[date, description, amount]] (with a header row first), found }.
+ * Returns { rows: [[date, description, amount]] (with a header row first), found,
+ *   ending: { amount, date } | null } where ending is the statement's closing balance
+ *   (its "Ending balance" line, else the running balance after the last transaction).
  * The sign of each amount comes from, in order: a sign written next to it,
  * the change in the running balance column, the section heading it sits under
  * ("Deposits" / "Withdrawals"), otherwise it's kept as printed.
@@ -104,6 +107,10 @@ export function parseStatementLines(lines, today = new Date().toISOString().slic
   const out = [['Date', 'Description', 'Amount']];
   let section = 0; // +1 money in, -1 money out, 0 unknown
   let balance = null;
+  let ending = null; // from an "Ending balance" line
+  let running = null; // the running balance after the latest transaction
+  // The statement's closing date: its latest full date, unless that is in the future.
+  const closeDate = () => (end <= today ? end : out.slice(1).map((r) => r[0]).sort().at(-1) || today);
 
   for (const raw of lines) {
     const line = raw.replace(/\s{2,}/g, '  ').trim();
@@ -113,6 +120,7 @@ export function parseStatementLines(lines, today = new Date().toISOString().slic
     if (!dm) {
       // A heading or summary line.
       const words = line.replace(new RegExp(AMOUNT, 'gi'), '').trim();
+      if (ENDING.test(words) && am && !ending) ending = readAmount(am[1].match(ONE_AMOUNT).at(-1))?.value ?? null;
       if (SKIP.test(words)) continue;
       if (OPENING.test(words) && am) {
         const vals = am[1].match(ONE_AMOUNT);
@@ -146,6 +154,7 @@ export function parseStatementLines(lines, today = new Date().toISOString().slic
     const vals = am[1].match(ONE_AMOUNT).map(readAmount).filter(Boolean);
     if (!vals.length) continue;
     if (OPENING.test(desc)) { balance = vals.at(-1).value; continue; }
+    if (ENDING.test(desc) && ending === null) ending = vals.at(-1).value;
     if (SKIP.test(desc) || !desc) continue;
 
     const amt = vals[0];
@@ -158,10 +167,14 @@ export function parseStatementLines(lines, today = new Date().toISOString().slic
         value = section * amt.value;
       }
     }
-    if (newBalance !== null) balance = newBalance;
+    if (newBalance !== null) {
+      balance = newBalance;
+      if (!running || iso(y, m, d) >= running.date) running = { amount: newBalance, date: iso(y, m, d) };
+    }
     out.push([iso(y, m, d), desc, round2(value)]);
   }
-  return { rows: out, found: out.length - 1 };
+  const closing = ending !== null ? { amount: round2(ending), date: closeDate() } : running && { amount: round2(running.amount), date: running.date };
+  return { rows: out, found: out.length - 1, ending: out.length > 1 ? closing || null : null };
 }
 
 function addDays(isoDate, n) {

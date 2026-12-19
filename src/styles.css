@@ -340,6 +340,10 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .match-controls { display: flex; gap: 0.4rem; flex-wrap: wrap; justify-content: flex-end; }
 .match-controls select, .match-controls input { width: auto; min-width: 9rem; min-height: 34px; padding: 0.25rem 0.45rem; font-size: 0.88rem; }
 .account-pick { max-width: 360px; margin: 0.75rem 0; }
+.add-networth .plain-list li { flex-wrap: wrap; gap: 0.3rem 0.75rem; }
+.add-networth .plain-list li > .muted { flex-basis: 100%; }
+.balance-controls { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.balance-controls input { width: 9.5rem; min-height: 34px; padding: 0.25rem 0.45rem; font-size: 0.88rem; }
 
 /* ------------------------------------------------------------ phones & tablets */
 @media (max-width: 900px) {
@@ -388,4 +392,6 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
   .plain-list li:has(.match-controls) { flex-direction: column; align-items: stretch; gap: 0.4rem; }
   .match-controls { justify-content: flex-start; }
   .match-controls select, .match-controls input { flex: 1 1 8rem; }
+  .balance-controls { flex: 1 1 100%; }
+  .balance-controls input { flex: 1 1 8rem; width: auto; }
 }
