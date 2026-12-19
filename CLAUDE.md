@@ -65,6 +65,13 @@ Ending balances (OFX `LEDGERBAL`, a PDF "Ending/New balance" line or running bal
 after the import by `AddToNetWorth.jsx`: `planBalanceUpdate` in `src/lib/balances.js` puts them into a balance update
 within 7 days or starts one that carries the other open accounts over; newer updates missing that account get it too.
 
+Spreadsheet trackers (`#tracker`, `TrackerImport.jsx`, `src/lib/importers/tracker.js`): `analyzeWorkbook` finds a balance
+grid (dates across or down; totals found by checking which rows sum the rows above, the unexplained part of a total kept
+as a "(not split out)" account), a budget list (groups from headings or "Total …" rows) and a transactions sheet. The
+transactions go first through the Import page (`handoff.js` passes the File in memory; a tracker's own categories win over
+rules), then balances, notes, retirement goal and budget are saved, with Undo. The result is checked against the sheet's
+net worth rows. Fixture: `node e2e/make-tracker-fixture.mjs`.
+
 ## Getting started & helpers
 
 Dashboard shows `SetupChecklist` until accounts, an import, zero uncategorized, a budget and a balance update exist.

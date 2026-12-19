@@ -9,6 +9,7 @@
 # Made-up statements used by the browser scenarios (no real data)
 !e2e/fixtures/*.csv
 !e2e/fixtures/*.ofx
+!e2e/fixtures/*.xlsx
 !e2e/fixtures/*.pdf
 e2e/screenshots/
 

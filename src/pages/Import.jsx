@@ -7,13 +7,15 @@ import { fingerprints } from '../lib/fingerprint.js';
 import { learnRules, matchRule } from '../lib/rules.js';
 import { ACCOUNT_TYPES, CATEGORY_KINDS, findCategory, guessAccountType, guessKind } from '../lib/finance.js';
 import { starterMatch } from '../lib/starterRules.js';
-import { formatDate, monthKey } from '../lib/dates.js';
+import { formatDate, monthKey, todayISO } from '../lib/dates.js';
 import { money } from '../lib/money.js';
 import { check, fetchAll, inChunks, supabase } from '../lib/supabase.js';
 import { Amount, CategorySelect, Empty, Notice } from '../components/ui.jsx';
 import { NewAccount } from '../components/NewAccount.jsx';
 import { AddToNetWorth } from '../components/AddToNetWorth.jsx';
 import { balanceForAccount, endingBalanceFromRows } from '../lib/balances.js';
+import { analyzeWorkbook } from '../lib/importers/tracker.js';
+import { setTrackerFile, takeImportFile, tracker } from '../lib/importers/handoff.js';
 
 const PREVIEW_ROWS = 6;
 
@@ -54,16 +56,32 @@ export function ImportPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [historyKey, setHistoryKey] = useState(0);
+  const [fromTracker, setFromTracker] = useState(false); // this file came from "Import a spreadsheet tracker"
+  const [trackerHint, setTrackerHint] = useState(null); // a workbook that also has balance history or a budget
   const account = accounts.find((a) => a.id === accountId);
 
   function reset() {
-    setSource(null); setReview(null); setError(''); setResult(null);
+    setSource(null); setReview(null); setError(''); setResult(null); setTrackerHint(null);
   }
 
-  async function onFile(e) {
+  // A workbook handed over by the tracker page: read it straight away.
+  useEffect(() => {
+    const handed = takeImportFile();
+    if (!handed) return;
+    Promise.resolve().then(() => { setFromTracker(handed.fromTracker); readFile(handed.file); });
+    // Only on opening the page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function onFile(e) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setFromTracker(false);
+    readFile(file);
+  }
+
+  async function readFile(file) {
     reset();
     setBusy(true);
     try {
@@ -77,6 +95,10 @@ export function ImportPage() {
         const sheets = read.sheets.filter((s) => s.rows.length);
         if (!sheets.length) throw new Error('This file is empty.');
         const best = Math.max(0, sheets.findIndex((s) => /transaction/i.test(s.name) && findHeaderRow(s.rows) >= 0));
+        if (sheets.length > 1) {
+          const found = analyzeWorkbook(sheets, todayISO());
+          if (found.history || found.budget) setTrackerHint({ file, found });
+        }
         setSource(await prepareSheet({ kind: 'table', pdf: Boolean(read.pdf), endingBalance: read.endingBalance || null, fileName: file.name, sheets }, best));
       }
     } catch (err) {
@@ -166,8 +188,12 @@ export function ImportPage() {
       let payee = r.payee || '';
       // Order: a category written in the file (matched to yours by name or meaning),
       // then your own rules, then built-in rules for well-known stores and card payments.
+      // A tracker workbook's categories are the person's own, so they're kept even when new.
       const fromFile = r.categoryName ? findCategory(r.categoryName, data.categories) : null;
-      const rule = matchRule(r.description, data.rules) || starterMatch(r.description, data.categories);
+      const ownCategory = fromTracker && r.categoryName && !fromFile;
+      const rule = ownCategory ? null : matchRule(r.description, data.rules) || starterMatch(r.description, data.categories);
+      const label = ownCategory ? matchRule(r.description, data.rules) || starterMatch(r.description, data.categories) : null;
+      if (label) payee = payee || label.payee;
       if (rule) payee = payee || rule.payee;
       if (fromFile) {
         category_id = fromFile.id;
@@ -254,6 +280,8 @@ export function ImportPage() {
           .upsert(chunk.map((r) => ({ ...r, user_id: userId })), { onConflict: 'user_id,pattern', ignoreDuplicates: true })));
       }
 
+      // Reload first, so pages opened from the result links see the new accounts and categories.
+      await reload();
       const months = toSave.map((r) => monthKey(r.date)).sort();
       setResult({
         imported: inserted.length,
@@ -269,10 +297,10 @@ export function ImportPage() {
           return { accountId: accountIds.get(b.key), name: info.name, type, amount: balanceForAccount(b.amount, type), date: b.date };
         }),
       });
+      if (fromTracker) tracker.transactionsDone = true;
       setSource(null);
       setReview(null);
       setHistoryKey((k) => k + 1);
-      await reload();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -294,6 +322,9 @@ export function ImportPage() {
         <p className="muted small">
           Moving from Mint, Monarch or another app? Its export can hold all your accounts in one file: pick the file without choosing an account, and match the accounts in the next step.
         </p>
+        <p className="muted small">
+          Kept your finances in your own Excel workbook? <a href="#tracker">Import a spreadsheet tracker</a> to bring in its net worth history and budget as well.
+        </p>
         <div className="form-row">
           <label>Account
             <select aria-label="Account" value={accountId} onChange={(e) => { setAccountId(e.target.value); reset(); }}>
@@ -311,6 +342,16 @@ export function ImportPage() {
       <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
       {busy && <div className="loading-screen">Working…</div>}
 
+      {trackerHint && !fromTracker && (
+        <Notice kind="info" onClose={() => setTrackerHint(null)}>
+          This workbook also has {[trackerHint.found.history && 'net worth history', trackerHint.found.budget && 'a budget'].filter(Boolean).join(' and ')}.{' '}
+          <button className="link" onClick={() => { setTrackerFile(trackerHint.file); window.location.hash = 'tracker'; }}>Import all of it as a tracker →</button>
+        </Notice>
+      )}
+      {fromTracker && !result && (source || review) && (
+        <Notice kind="info">These are the transactions from your tracker workbook. After importing them you'll go back for the balances and budget.</Notice>
+      )}
+
       {result && (
         <Notice kind="success" onClose={() => setResult(null)}>
           Imported {result.imported} transaction{result.imported === 1 ? '' : 's'}
@@ -321,6 +362,7 @@ export function ImportPage() {
           {result.uncategorized > 0
             ? <a href="#categorize">Categorize the {result.uncategorized} new ones by store →</a>
             : result.month && <a href={`#transactions?month=${result.month}`}>See them →</a>}
+          {fromTracker && <> <strong><a href="#tracker">Next: your net worth history and budget →</a></strong></>}
         </Notice>
       )}
 

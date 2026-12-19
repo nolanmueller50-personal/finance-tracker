@@ -12,6 +12,7 @@ import { averageSummary, DEFAULT_CATEGORIES, findCategory, guessAccountType, gue
 import { groupByStore } from './rules.js';
 import { itemsToLines, parseStatementLines } from './importers/pdfText.js';
 import { starterMatch } from './starterRules.js';
+import { analyzeWorkbook, checkAgainstSheet, guessBudgetCategory, guessTrackerType } from './importers/tracker.js';
 import { balanceForAccount, carriedBalances, endingBalanceFromRows, laterGaps, planBalanceUpdate } from './balances.js';
 
 describe('parseAmount', () => {
@@ -443,5 +444,117 @@ DEBIT,12/14/2026,SHELL,-41.02,DEBIT_CARD,1948.74
     expect(laterGaps(snaps, '2026-10-31', 'chk').map((s) => s.id)).toEqual(['b']);
     expect(laterGaps(snaps, '2026-12-31', 'chk').map((s) => s.id)).toEqual(['d']);
     expect(laterGaps(snaps, '2026-10-31', 'ira')).toEqual([]);
+  });
+});
+
+describe('spreadsheet tracker import', () => {
+  const D = (iso) => new Date(`${iso}T00:00:00Z`);
+  // A made-up tracker laid out like the original workbook: accounts down, dates across.
+  const general = [
+    ['Date', D('2025-01-01'), D('2025-07-01'), D('2026-01-01'), D('2026-11-30'), D('2027-06-30')],
+    ['Checking', null, 1200, 1500, 2100, 2100],
+    ['Savings', null, 3000, 3500, 4000, 4000],
+    ['Total "cash"', 3900, 4200, 5000, 6100, 6100],
+    ['401k', null, 10000, 12000, 15000, 15000],
+    ['Roth IRA', null, 5000, 6000, 7000, 7000],
+    ['Others', null, 0, 0, 0, 0],
+    ['Investments', 9000, 15000, 18500, 22000, 22000],
+    ['Car loan', 8000, 7000, 6000, 4000, 4000],
+    ['Non property Net Worth', 4900, 12200, 17500, 24100, 24100],
+    ['% Increase', null, 1.49, 0.43, 0.38, null],
+    ['Retirement goal', 2000000, 2000000, 2000000, 2000000, 2000000],
+    ['Salary', null, '60k', '62k', '65k', null],
+    ['Notes', null, null, 'Paid off card', 'New job', null],
+  ];
+  const transactions = [
+    ['Account Name', 'Processed Date', 'Description', 'Credit or Debit', 'Amount', 'Category'],
+    ['PRAIRIE CHECKING', '2026-11-03', 'GROCERY MART', 'Debit', 54.2, 'Groceries'],
+    ['PRAIRIE CHECKING', '2026-11-05', 'ACME PAYROLL', 'Credit', 2400, 'Sam Payroll'],
+    ['PRAIRIE CHECKING', '2026-11-09', 'FUEL STOP', 'Debit', 38.1, 'Gas'],
+  ];
+  const budget = [
+    ['Label'], ['Sam income', 4800], ['Misc income', 100], ['Total income', 4900],
+    ['Rent', 1100], ['Utilities', 150], ['Total home cost', 1250],
+    ['Health insurance', 90], ['Total insurance', 90],
+    ['Roth IRA', 300], ['Total investments', 300],
+    ['Netflix', 15.49], ['Subscription total', 15.49],
+    ['total left over', 3244.51],
+  ];
+  const sheets = [
+    { name: 'General tracking', rows: general },
+    { name: 'Transaction tracking', rows: transactions },
+    { name: 'Budget 2026', rows: budget },
+  ];
+  const found = analyzeWorkbook(sheets, '2026-12-18');
+
+  it('finds the three parts', () => {
+    expect(found.transactions).toMatchObject({ sheetName: 'Transaction tracking', count: 3 });
+    expect(found.history.sheetName).toBe('General tracking');
+    expect(found.history.dates).toEqual(['2025-01-01', '2025-07-01', '2026-01-01', '2026-11-30']); // future column dropped
+    expect(found.history.goal).toBe(2000000);
+  });
+
+  it('keeps accounts and leaves out totals and worked-out rows', () => {
+    const kinds = Object.fromEntries(found.history.rows.map((r) => [r.label, r.kind]));
+    expect(kinds).toMatchObject({
+      Checking: 'account', Savings: 'account', 'Total "cash"': 'total', '401k': 'account', 'Roth IRA': 'account', Others: 'account',
+      Investments: 'total', 'Car loan': 'account', 'Non property Net Worth': 'calculated', '% Increase': 'calculated',
+      'Retirement goal': 'goal', Salary: 'text', Notes: 'text',
+    });
+    const types = Object.fromEntries(found.history.rows.filter((r) => r.kind === 'account').map((r) => [r.label, r.type]));
+    expect(types).toEqual({ Checking: 'checking', Savings: 'savings', '401k': 'retirement', 'Roth IRA': 'retirement', Others: 'investment', 'Car loan': 'loan' });
+    expect(found.history.rows.find((r) => r.label === 'Salary').field).toBe('income_note');
+  });
+
+  it('keeps the part of a total that its rows do not explain', () => {
+    expect(found.history.earlier.map((e) => [e.name, e.values, e.archived])).toEqual([
+      ['Cash (not split out)', [3900, null, null, null], true],
+      ['Investments (not split out)', [9000, null, 500, null], true],
+    ]);
+  });
+
+  it('adds up to the net worth written in the sheet', () => {
+    const accts = [...found.history.rows, ...found.history.earlier].filter((r) => r.kind === 'account').map((r, i) => ({ ...r, id: String(i) }));
+    const nwOf = (j) => netWorth(new Map(accts.filter((a) => a.values[j] !== null).map((a) => [a.id, a.values[j]])), accts);
+    expect(checkAgainstSheet(found.history, accts, nwOf)).toEqual([{ label: 'Non property Net Worth', matched: 4, checked: 4, mismatches: [] }]);
+  });
+
+  it('reads budget groups from the Total rows', () => {
+    expect(found.budget.lines.map((l) => [l.group, l.name, l.amount])).toEqual([
+      ['Income', 'Sam income', 4800], ['Income', 'Misc income', 100],
+      ['Home', 'Rent', 1100], ['Home', 'Utilities', 150],
+      ['Insurance', 'Health insurance', 90], ['Investments', 'Roth IRA', 300], ['Subscription', 'Netflix', 15.49],
+    ]);
+  });
+
+  it('reads a tracker with dates down the side and headings in the budget', () => {
+    const grid = [
+      ['Month', 'Chase Checking', 'Vanguard', 'Mortgage', 'Net worth'],
+      ['Jan 31, 2026', 1000, 20000, 150000, -129000],
+      ['Feb 28, 2026', 1100, 20500, 149500, -127900],
+    ];
+    const plan = [['Bills'], ['Rent', 900], ['Phone', 60], ['Fun'], ['Dining out', 120], ['Movies', 30]];
+    const f = analyzeWorkbook([{ name: 'Balances', rows: grid }, { name: 'Plan', rows: plan }], '2026-12-18');
+    expect(f.history.dates).toEqual(['2026-01-31', '2026-02-28']);
+    expect(f.history.rows.map((r) => [r.label, r.kind, r.type])).toEqual([
+      ['Chase Checking', 'account', 'checking'], ['Vanguard', 'account', 'investment'],
+      ['Mortgage', 'account', 'mortgage'], ['Net worth', 'calculated', undefined],
+    ]);
+    expect(f.budget.lines.map((l) => `${l.group}/${l.name}`)).toEqual(['Bills/Rent', 'Bills/Phone', 'Fun/Dining out', 'Fun/Movies']);
+  });
+
+  it('guesses account types and budget categories', () => {
+    expect(guessTrackerType('Total Debt (non property)')).toBe('other_debt');
+    expect(guessTrackerType('Property: Home+Land')).toBe('property');
+    expect(guessTrackerType('House Mortgage')).toBe('mortgage');
+    const cats = [...DEFAULT_CATEGORIES, { name: 'Sam Payroll', kind: 'income' }].map((c, i) => ({ ...c, id: String(i) }));
+    const cat = (name, group = '') => guessBudgetCategory(name, group, cats)?.name ?? null;
+    expect(cat('Sam income', 'Income')).toBe('Sam Payroll');
+    expect(cat('Misc income', 'Income')).toBe('MISC Income');
+    expect(cat('Health insurance')).toBe('Insurance');
+    expect(cat('Roth IRA')).toBe('Investment');
+    expect(cat('Spotify')).toBe('Entertainment');
+    expect(cat('Church Donation')).toBe('Donation');
+    expect(cat('Something odd')).toBeNull();
   });
 });

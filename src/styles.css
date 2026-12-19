@@ -342,6 +342,17 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .account-pick { max-width: 360px; margin: 0.75rem 0; }
 .add-networth .plain-list li { flex-wrap: wrap; gap: 0.3rem 0.75rem; }
 .add-networth .plain-list li > .muted { flex-basis: 100%; }
+/* Spreadsheet tracker import */
+.found-list { list-style: none; margin: 0; padding: 0; line-height: 1.8; }
+.tracker-rows li { flex-wrap: wrap; gap: 0.3rem 0.75rem; }
+.tracker-rows .row-note { flex-basis: 100%; }
+.left-out { margin: 0.75rem 0; }
+.left-out summary { cursor: pointer; color: var(--text-secondary); }
+.text-rows { margin: 0.75rem 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.check-ok { color: var(--good-ink); font-weight: 600; }
+.check-warn { background: var(--warning-bg); border: 1px solid var(--warning-border); border-radius: 8px; padding: 0.5rem 0.75rem; }
+.budget-lines .num { min-width: 5.5rem; text-align: right; font-variant-numeric: tabular-nums; }
+.budget-lines select { min-width: 9rem; }
 .balance-controls { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 .balance-controls input { width: 9.5rem; min-height: 34px; padding: 0.25rem 0.45rem; font-size: 0.88rem; }
 
@@ -393,5 +404,7 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
   .match-controls { justify-content: flex-start; }
   .match-controls select, .match-controls input { flex: 1 1 8rem; }
   .balance-controls { flex: 1 1 100%; }
+  .budget-lines li { flex-direction: column; align-items: stretch; gap: 0.35rem; }
+  .tracker-rows .match-controls { flex: 1 1 100%; }
   .balance-controls input { flex: 1 1 8rem; width: auto; }
 }

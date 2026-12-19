@@ -9,6 +9,7 @@ import { Budget } from './pages/Budget.jsx';
 import { NetWorth } from './pages/NetWorth.jsx';
 import { Settings } from './pages/Settings.jsx';
 import { Categorize } from './pages/Categorize.jsx';
+import { TrackerImport } from './pages/TrackerImport.jsx';
 import { Notice } from './components/ui.jsx';
 
 const PAGES = [
@@ -20,6 +21,7 @@ const PAGES = [
   { id: 'settings', label: 'Settings', icon: '⚙', Component: Settings },
   // Not in the menu: reached from "needs a category" links. The menu highlights Transactions.
   { id: 'categorize', label: 'Categorize', Component: Categorize, hidden: true, menu: 'transactions' },
+  { id: 'tracker', label: 'Import a tracker', Component: TrackerImport, hidden: true, menu: 'import' },
 ];
 
 /** Pages live in the URL hash (#transactions) so the back button works. */

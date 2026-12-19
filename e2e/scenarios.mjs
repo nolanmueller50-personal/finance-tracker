@@ -263,6 +263,80 @@ const scenarios = {
     await browser.close();
   },
 
+  /** A sibling moving over from their own copy of the Excel tracker. */
+  async tracker() {
+    const S = 'tracker';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const notice = (text) => page.locator('.notice').filter({ hasText: text });
+
+    // Drops the workbook on the Import page, as most people would.
+    await go(page, 'import');
+    await page.locator('input[type=file]').setInputFiles(fixture('sibling-tracker.xlsx'));
+    await notice('Import all of it').waitFor();
+    note(S, 'info', `hint: ${(await notice('Import all of it').innerText()).replace(/\s+/g, ' ')}`);
+    await page.getByRole('button', { name: /Import all of it/ }).click();
+    await page.getByRole('heading', { name: /Found in/ }).waitFor();
+    note(S, 'info', `found: ${(await page.locator('.found-list').innerText()).replace(/\s+/g, ' ')}`);
+    await shot(page, `${S}-1-found`);
+
+    // 1. Transactions, through the normal import.
+    await page.getByRole('button', { name: /Import the 8 transactions/ }).click();
+    await page.getByRole('heading', { name: '2. Check the columns' }).waitFor();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('heading', { name: '3. Review and import' }).waitFor();
+    note(S, 'info', `review: ${await page.locator('section.card').filter({ hasText: '3. Review and import' }).locator('p').first().innerText()}`);
+    await page.getByRole('button', { name: /^Import \d+ transaction/ }).click();
+    await notice('Imported').waitFor();
+    note(S, 'info', `transactions: ${(await notice('Imported').innerText()).replace(/\s+/g, ' ')}`);
+    await page.getByRole('link', { name: /Next: your net worth history and budget/ }).click();
+
+    // 2. Balances and budget.
+    await page.getByText('✓ Transactions imported').waitFor();
+    const checkingTo = await page.getByLabel('Account for Checking').locator('option:checked').innerText();
+    note(S, 'info', `"Checking" row goes to: ${checkingTo}`);
+    if (!/PRAIRIE CHECKING/i.test(checkingTo)) note(S, 'bug', 'Checking row should go to the account the transactions created');
+    const check = await page.locator('.check-ok, .check-warn').allInnerTexts();
+    note(S, 'info', `net worth check: ${check.join(' | ')}`);
+    if (!check.some((t) => /Matches your sheet's "Non property Net Worth" on all 4 dates/.test(t))) note(S, 'bug', 'net worth should match the sheet on all dates');
+    const cats = await page.locator('.budget-lines li').evaluateAll((lis) => lis.map((li) => `${li.querySelector('label').innerText.split('·')[0].trim()}→${li.querySelector('select option:checked')?.textContent}`));
+    note(S, 'info', `budget categories: ${cats.join(', ')}`);
+    if (!cats.includes('Sam income→Sam Payroll')) note(S, 'bug', 'Sam income should link to the Sam Payroll category from the transactions');
+    await shot(page, `${S}-2-review`);
+    await page.getByRole('button', { name: 'Import', exact: true }).click();
+    await notice('balance update').waitFor();
+    note(S, 'info', `result: ${(await notice('balance update').innerText()).replace(/\s+/g, ' ')}`);
+
+    await go(page, 'networth');
+    const tiles = (await page.locator('.tiles').innerText()).replace(/\s+/g, ' ');
+    note(S, 'info', `net worth: ${tiles}`);
+    if (!/\$24,100 as of Nov 30, 2026/.test(tiles)) note(S, 'bug', 'latest net worth should be $24,100 on Nov 30, 2026');
+    await shot(page, `${S}-3-networth`);
+    await go(page, 'budget');
+    await shot(page, `${S}-4-budget`);
+    const lines = await page.locator('.budget-items li').count();
+    if (lines !== 10) note(S, 'bug', `expected 10 budget lines, found ${lines}`);
+
+    // Running it again changes nothing new: accounts are matched and budget lines already there.
+    await go(page, 'tracker');
+    await page.getByRole('heading', { name: /Found in/ }).waitFor();
+    const again = await page.locator('.budget-lines').innerText();
+    if ((again.match(/already in your budget/g) || []).length !== 10) note(S, 'issue', 'budget lines should all show as already in the budget');
+    await page.getByRole('button', { name: 'Import', exact: true }).click();
+    await notice('balance update').waitFor();
+    const second = (await notice('balance update').innerText()).replace(/\s+/g, ' ');
+    note(S, 'info', `second run: ${second}`);
+    if (!/Imported 0 new accounts/.test(second)) note(S, 'bug', 'second run should not create accounts');
+    // Undoing the second run puts back what the first one saved.
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await notice('balance update').waitFor({ state: 'detached' });
+    await go(page, 'networth');
+    const after = (await page.locator('.tiles').innerText()).replace(/\s+/g, ' ');
+    if (!/\$24,100 as of Nov 30, 2026/.test(after)) note(S, 'bug', `undoing the second run changed net worth: ${after}`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
   /** A bank outside the US: semicolons, day-first dates, 1.234,56 amounts, info lines on top. */
   async abroad() {
     const S = 'abroad';
