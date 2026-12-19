@@ -6,6 +6,7 @@ import { money, money0, percent } from '../lib/money.js';
 import { countUncategorized, loadSnapshots, loadTransactions, transactionDateRange } from '../lib/queries.js';
 import { Empty, Notice } from '../components/ui.jsx';
 import { Meter } from '../components/Meter.jsx';
+import { SetupChecklist } from '../components/SetupChecklist.jsx';
 
 const GRID_MONTHS = 6;
 const LOAD_MONTHS = 12; // enough for the longest average
@@ -52,19 +53,18 @@ export function Dashboard() {
   if (error) return <Notice kind="error">{error}</Notice>;
   if (!range || !month || (range.first && !txns)) return <div className="loading-screen">Loading…</div>;
 
+  const checklist = (
+    <SetupChecklist accounts={accounts} hasTransactions={Boolean(range.first)} uncategorized={uncategorized}
+      budgetCount={budgetItems.length} snapshotCount={snapshots.length} />
+  );
+
   if (!range.first) {
     return (
       <>
         <h1>Welcome</h1>
-        <div className="card">
-          <p>Your tracker is empty. To get started:</p>
-          <ol className="steps">
-            <li><a href="#settings">Add your accounts</a> (checking, savings, retirement, loans…).</li>
-            <li><a href="#import">Import a statement</a> downloaded from your bank (CSV, Excel or OFX/QFX).</li>
-            <li><a href="#budget">Set up your monthly budget</a>.</li>
-            <li><a href="#networth">Record your account balances</a> to track net worth.</li>
-          </ol>
-        </div>
+        <p className="muted">Your tracker is empty. These steps take about ten minutes; you can do them in any order.</p>
+        {checklist}
+        {snapshots.length > 0 && <p><a href="#networth">See your net worth →</a></p>}
       </>
     );
   }
@@ -114,8 +114,10 @@ export function Dashboard() {
       </div>
       {averaging && <p className="muted small period-note">Showing the {periodLabel}. Good for bills that don't come every month, like insurance.</p>}
 
+      {checklist}
+
       {uncategorized > 0 && (
-        <Notice kind="warning"><a href="#transactions?filter=uncategorized">{uncategorized} transaction{uncategorized === 1 ? '' : 's'} need a category →</a></Notice>
+        <Notice kind="warning">{uncategorized} transaction{uncategorized === 1 ? ' needs' : 's need'} a category. <a href="#categorize">Categorize by store →</a></Notice>
       )}
 
       <section className="tiles">

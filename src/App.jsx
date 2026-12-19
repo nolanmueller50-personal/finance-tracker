@@ -8,6 +8,7 @@ import { ImportPage } from './pages/Import.jsx';
 import { Budget } from './pages/Budget.jsx';
 import { NetWorth } from './pages/NetWorth.jsx';
 import { Settings } from './pages/Settings.jsx';
+import { Categorize } from './pages/Categorize.jsx';
 import { Notice } from './components/ui.jsx';
 
 const PAGES = [
@@ -17,6 +18,8 @@ const PAGES = [
   { id: 'budget', label: 'Budget', icon: '◔', Component: Budget },
   { id: 'networth', label: 'Net worth', icon: '↗', Component: NetWorth },
   { id: 'settings', label: 'Settings', icon: '⚙', Component: Settings },
+  // Not in the menu: reached from "needs a category" links. The menu highlights Transactions.
+  { id: 'categorize', label: 'Categorize', Component: Categorize, hidden: true, menu: 'transactions' },
 ];
 
 /** Pages live in the URL hash (#transactions) so the back button works. */
@@ -64,20 +67,27 @@ export default function App() {
 
 function Shell() {
   const page = useHashPage();
-  const { loading, error, session } = useData();
-  const Current = PAGES.find((p) => p.id === page.id).Component;
+  const { loading, error, session, uncategorized } = useData();
+  const current = PAGES.find((p) => p.id === page.id);
+  const Current = current.Component;
+  const active = current.menu || current.id;
 
   return (
     <div className="shell">
       <header className="topbar">
         <a className="brand" href="#dashboard">Finance Tracker</a>
         <nav className="nav" aria-label="Main">
-          {PAGES.map((p) => (
-            <a key={p.id} href={`#${p.id}`} className={p.id === page.id ? 'active' : ''} aria-current={p.id === page.id ? 'page' : undefined}>
-              <span className="nav-icon" aria-hidden="true">{p.icon}</span>
-              <span className="nav-label">{p.label}</span>
-            </a>
-          ))}
+          {PAGES.filter((p) => !p.hidden).map((p) => {
+            const badge = p.id === 'transactions' && uncategorized > 0;
+            return (
+              <a key={p.id} href={`#${p.id}`} className={p.id === active ? 'active' : ''} aria-current={p.id === active ? 'page' : undefined}
+                title={badge ? `${uncategorized} need a category` : undefined}>
+                <span className="nav-icon" aria-hidden="true">{p.icon}</span>
+                <span className="nav-label">{p.label}</span>
+                {badge && <span className="nav-badge"><span className="visually-hidden">, </span>{uncategorized > 99 ? '99+' : uncategorized}<span className="visually-hidden"> need a category</span></span>}
+              </a>
+            );
+          })}
         </nav>
         <div className="user">
           <span className="muted small user-email">{session.user.email}</span>

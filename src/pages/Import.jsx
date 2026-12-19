@@ -5,14 +5,42 @@ import { findHeaderRow, guessFlip, guessMapping, headerSignature } from '../lib/
 import { applyMapping } from '../lib/importers/normalize.js';
 import { fingerprints } from '../lib/fingerprint.js';
 import { learnRules, matchRule } from '../lib/rules.js';
-import { ACCOUNT_TYPES, CATEGORY_KINDS, findCategory, guessKind } from '../lib/finance.js';
+import { ACCOUNT_TYPES, CATEGORY_KINDS, findCategory, guessAccountType, guessKind } from '../lib/finance.js';
 import { starterMatch } from '../lib/starterRules.js';
 import { formatDate, monthKey } from '../lib/dates.js';
 import { money } from '../lib/money.js';
 import { check, fetchAll, inChunks, supabase } from '../lib/supabase.js';
 import { Amount, CategorySelect, Empty, Notice } from '../components/ui.jsx';
+import { NewAccount } from '../components/NewAccount.jsx';
 
 const PREVIEW_ROWS = 6;
+
+/** "Joint Checking (...2291)" -> "Joint Checking" */
+const cleanAccountName = (n) => n.replace(/\s*\(\.{0,3}\s*\d+\)\s*$/, '').trim() || n;
+
+/** The account names in a multi-account file, from the mapped Account column. */
+function accountNamesIn(source) {
+  const col = source.mapping.account;
+  if (col === undefined || col < 0) return [];
+  const names = new Set();
+  for (const r of source.dataRows) {
+    const v = r?.[col];
+    if (v !== null && v !== undefined && String(v).trim()) names.add(String(v).trim());
+  }
+  return [...names].sort();
+}
+
+/** Which of your accounts each name in the file goes to: { name: { to: accountId | 'new', name, type } }. */
+function resolveAccountMatch(source, accounts) {
+  const out = {};
+  for (const n of accountNamesIn(source)) {
+    if (source.accountMatch?.[n]) { out[n] = source.accountMatch[n]; continue; }
+    const clean = cleanAccountName(n).toLowerCase();
+    const hit = accounts.find((a) => !a.archived && [clean, n.toLowerCase()].includes(a.name.toLowerCase()));
+    out[n] = hit ? { to: hit.id } : { to: 'new', name: cleanAccountName(n), type: guessAccountType(n) };
+  }
+  return out;
+}
 
 export function ImportPage() {
   const data = useData();
@@ -40,13 +68,14 @@ export function ImportPage() {
       const read = await readStatementFile(file);
       if (read.kind === 'ofx') {
         if (!read.transactions.length) throw new Error('No transactions were found in this file.');
+        if (!accountId) throw new Error('Choose which account this file is for (above), then pick the file again.');
         setSource({ kind: 'ofx', fileName: file.name, transactions: read.transactions });
         await buildReview(read.transactions, file.name, null);
       } else {
         const sheets = read.sheets.filter((s) => s.rows.length);
         if (!sheets.length) throw new Error('This file is empty.');
         const best = Math.max(0, sheets.findIndex((s) => /transaction/i.test(s.name) && findHeaderRow(s.rows) >= 0));
-        setSource(await prepareSheet({ kind: 'table', fileName: file.name, sheets }, best));
+        setSource(await prepareSheet({ kind: 'table', pdf: Boolean(read.pdf), fileName: file.name, sheets }, best));
       }
     } catch (err) {
       setError(err.message);
@@ -73,18 +102,50 @@ export function ImportPage() {
       mapping = guessMapping(headers, dataRows.slice(0, 40));
       mapping.flipSign = guessFlip(mapping, dataRows.slice(0, 40), account?.type);
     }
-    return { ...src, sheetIndex, headerRow, headers, dataRows, signature, mapping, remembered };
+    if (mapping.account === undefined) mapping = { ...mapping, account: -1 };
+    return { ...src, sheetIndex, headerRow, headers, dataRows, signature, mapping, remembered, accountMatch: {} };
   }
 
-  async function buildReview(rows, fileName, errors) {
+  /**
+   * match: for files with an Account column, where each named account goes
+   * (see resolveAccountMatch); otherwise every row goes to the chosen account.
+   */
+  async function buildReview(allRows, fileName, errors, match = null) {
+    errors = [...(errors || [])];
+    const keyFor = (r) => {
+      const m = match && r.accountName ? match[r.accountName] : null;
+      if (m) return m.to === 'new' ? `new:${r.accountName}` : m.to;
+      return accountId || null;
+    };
+    const rows = [];
+    for (const r of allRows) {
+      const accountKey = keyFor(r);
+      if (accountKey) rows.push({ ...r, accountKey });
+      else errors.push({ line: r.line, reason: 'No account named on this line. Choose an account in step 1 for lines like this.' });
+    }
     if (!rows.length) {
       setError('No transactions could be read with these settings. Check the columns chosen above.');
       return;
     }
-    const fps = fingerprints(rows);
+    // Fingerprints count repeats within one account, so work them out account by account.
+    const fps = new Array(rows.length);
+    const byAccount = new Map();
+    rows.forEach((r, i) => { if (!byAccount.has(r.accountKey)) byAccount.set(r.accountKey, []); byAccount.get(r.accountKey).push(i); });
+    for (const idx of byAccount.values()) {
+      const f = fingerprints(idx.map((i) => rows[i]));
+      idx.forEach((i, j) => { fps[i] = f[j]; });
+    }
     const dates = rows.map((r) => r.date).sort();
-    const existing = new Set((await fetchAll(() => supabase.from('transactions').select('fingerprint')
-      .eq('account_id', accountId).gte('date', dates[0]).lte('date', dates.at(-1)).order('id'))).map((t) => t.fingerprint));
+    const existingIds = [...byAccount.keys()].filter((k) => !k.startsWith('new:'));
+    const existing = new Set(existingIds.length ? (await fetchAll(() => supabase.from('transactions').select('account_id, fingerprint')
+      .in('account_id', existingIds).gte('date', dates[0]).lte('date', dates.at(-1)).order('id'))).map((t) => `${t.account_id}|${t.fingerprint}`) : []);
+    const accountList = [...byAccount.keys()].map((key) => {
+      if (key.startsWith('new:')) {
+        const named = key.slice(4);
+        return { key, isNew: true, name: match[named].name?.trim() || cleanAccountName(named), type: match[named].type };
+      }
+      return { key, isNew: false, name: accounts.find((a) => a.id === key)?.name || 'Account' };
+    });
     const newCats = new Map();
     const renamed = new Map(); // bank's category name -> the user's category it was matched to
 
@@ -106,9 +167,9 @@ export function ImportPage() {
         newCategory = r.categoryName;
         if (!newCats.has(r.categoryName.toLowerCase())) newCats.set(r.categoryName.toLowerCase(), { name: r.categoryName, kind: guessKind(r.categoryName) });
       }
-      return { ...r, key: i, fingerprint: fps[i], duplicate: existing.has(fps[i]), category_id, newCategory, payee };
+      return { ...r, key: i, fingerprint: fps[i], duplicate: existing.has(`${r.accountKey}|${fps[i]}`), category_id, newCategory, payee };
     });
-    setReview({ rows: out, errors: errors || [], newCategories: [...newCats.values()], renamed: [...renamed], fileName });
+    setReview({ rows: out, errors, newCategories: [...newCats.values()], renamed: [...renamed], fileName, accounts: accountList });
   }
 
   async function continueToReview() {
@@ -116,7 +177,7 @@ export function ImportPage() {
     setBusy(true);
     try {
       const { rows, errors } = applyMapping(source.dataRows, source.mapping, source.headerRow + 2);
-      await buildReview(rows, source.fileName, errors);
+      await buildReview(rows, source.fileName, errors, source.mapping.account >= 0 ? resolveAccountMatch(source, accounts) : null);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -139,19 +200,32 @@ export function ImportPage() {
         ...r, category_id: r.category_id || (r.newCategory ? created.get(r.newCategory.toLowerCase()) : null) || null,
       }));
 
-      // 2. One batch per import, so it can be undone.
-      const batch = check(await supabase.from('import_batches')
-        .insert({ user_id: userId, account_id: accountId, file_name: review.fileName, row_count: 0 }).select().single());
+      // 2. Accounts named in the file that you don't have yet.
+      const accountIds = new Map();
+      for (const a of review.accounts) {
+        if (!a.isNew) { accountIds.set(a.key, a.key); continue; }
+        if (!toSave.some((r) => r.accountKey === a.key)) continue;
+        const made = check(await supabase.from('accounts').insert({ user_id: userId, name: a.name, type: a.type }).select().single());
+        accountIds.set(a.key, made.id);
+      }
 
-      // 3. The transactions. Rows already saved are skipped by the database too.
-      const inserted = await inChunks(toSave, 500, async (chunk) => check(await supabase.from('transactions').upsert(chunk.map((r) => ({
-        user_id: userId, account_id: accountId, date: r.date, description: r.description, payee: r.payee || '',
-        amount: r.amount, category_id: r.category_id, note: r.note || '', check_number: r.checkNumber || '',
-        import_batch_id: batch.id, fingerprint: r.fingerprint,
-      })), { onConflict: 'user_id,account_id,fingerprint', ignoreDuplicates: true }).select('id')));
-
-      if (inserted.length) check(await supabase.from('import_batches').update({ row_count: inserted.length }).eq('id', batch.id));
-      else check(await supabase.from('import_batches').delete().eq('id', batch.id));
+      // 3. One batch per account per import, so it can be undone; then the transactions.
+      //    Rows already saved are skipped by the database too.
+      let inserted = [];
+      for (const [key, account_id] of accountIds) {
+        const rows = toSave.filter((r) => r.accountKey === key);
+        if (!rows.length) continue;
+        const batch = check(await supabase.from('import_batches')
+          .insert({ user_id: userId, account_id, file_name: review.fileName, row_count: 0 }).select().single());
+        const done = await inChunks(rows, 500, async (chunk) => check(await supabase.from('transactions').upsert(chunk.map((r) => ({
+          user_id: userId, account_id, date: r.date, description: r.description, payee: r.payee || '',
+          amount: r.amount, category_id: r.category_id, note: r.note || '', check_number: r.checkNumber || '',
+          import_batch_id: batch.id, fingerprint: r.fingerprint,
+        })), { onConflict: 'user_id,account_id,fingerprint', ignoreDuplicates: true }).select('id')));
+        if (done.length) check(await supabase.from('import_batches').update({ row_count: done.length }).eq('id', batch.id));
+        else check(await supabase.from('import_batches').delete().eq('id', batch.id));
+        inserted = inserted.concat(done);
+      }
 
       // 4. Remember this bank's column layout.
       if (source?.kind === 'table' && source.signature) {
@@ -177,6 +251,7 @@ export function ImportPage() {
         errors: review.errors.length,
         rules: fresh.length,
         month: months.at(-1),
+        newAccounts: review.accounts.filter((a) => a.isNew && accountIds.has(a.key)).map((a) => a.name),
       });
       setSource(null);
       setReview(null);
@@ -197,17 +272,21 @@ export function ImportPage() {
         <h2>1. Choose the account and file</h2>
         <p className="muted small">
           Download transactions from your bank's website as <strong>CSV</strong>, <strong>Excel (.xlsx)</strong> or <strong>OFX/QFX</strong> (sometimes called "Quicken" or "Money" format).
+          A <strong>PDF statement</strong> works too; check the preview, since PDFs are harder to read.
           Overlapping date ranges are fine — transactions already imported are skipped.
+        </p>
+        <p className="muted small">
+          Moving from Mint, Monarch or another app? Its export can hold all your accounts in one file: pick the file without choosing an account, and match the accounts in the next step.
         </p>
         <div className="form-row">
           <label>Account
-            <select value={accountId} onChange={(e) => { setAccountId(e.target.value); reset(); }}>
+            <select aria-label="Account" value={accountId} onChange={(e) => { setAccountId(e.target.value); reset(); }}>
               <option value="">Choose an account…</option>
               {accounts.filter((a) => !a.archived).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
           </label>
           <label>Statement file
-            <input type="file" accept=".csv,.txt,.tsv,.xlsx,.xlsm,.ofx,.qfx,.qbo" disabled={!accountId || busy} onChange={onFile} />
+            <input type="file" accept=".csv,.txt,.tsv,.xlsx,.xlsm,.ofx,.qfx,.qbo,.pdf" disabled={busy} onChange={onFile} />
           </label>
         </div>
         <NewAccount userId={userId} onCreated={async (a) => { await reload(); setAccountId(a.id); }} />
@@ -221,16 +300,18 @@ export function ImportPage() {
           Imported {result.imported} transaction{result.imported === 1 ? '' : 's'}
           {result.duplicates > 0 && `, skipped ${result.duplicates} already imported`}
           {result.errors > 0 && `, ${result.errors} line${result.errors === 1 ? '' : 's'} could not be read`}
+          {result.newAccounts?.length > 0 && `, added account${result.newAccounts.length === 1 ? '' : 's'} ${result.newAccounts.join(', ')}`}
           {result.rules > 0 && `, learned ${result.rules} new category rule${result.rules === 1 ? '' : 's'}`}.{' '}
           {result.uncategorized > 0
-            ? <a href="#transactions?filter=uncategorized">Categorize the {result.uncategorized} new ones →</a>
+            ? <a href="#categorize">Categorize the {result.uncategorized} new ones by store →</a>
             : result.month && <a href={`#transactions?month=${result.month}`}>See them →</a>}
         </Notice>
       )}
 
       {source?.kind === 'table' && !review && (
-        <MappingStep source={source} busy={busy}
+        <MappingStep source={source} busy={busy} accounts={accounts} accountId={accountId} setAccountId={setAccountId}
           onChange={(mapping) => setSource({ ...source, mapping })}
+          onMatch={(accountMatch) => setSource({ ...source, accountMatch })}
           onSheet={async (i) => setSource(await prepareSheet(source, i))}
           onHeaderRow={async (n) => setSource(await prepareSheet(source, source.sheetIndex, n))}
           onContinue={continueToReview} onCancel={reset} />
@@ -246,34 +327,7 @@ export function ImportPage() {
   );
 }
 
-function NewAccount({ userId, onCreated }) {
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState('');
-  const [type, setType] = useState('checking');
-  const [error, setError] = useState('');
-  if (!open) return <button className="link" onClick={() => setOpen(true)}>+ Add a new account</button>;
-  async function create(e) {
-    e.preventDefault();
-    try {
-      const a = check(await supabase.from('accounts').insert({ user_id: userId, name: name.trim(), type }).select().single());
-      setOpen(false); setName('');
-      onCreated(a);
-    } catch (err) { setError(err.message); }
-  }
-  return (
-    <form className="inline-form" onSubmit={create}>
-      <input required placeholder="Account name, e.g. Premier Checking" value={name} onChange={(e) => setName(e.target.value)} />
-      <select value={type} onChange={(e) => setType(e.target.value)}>
-        {ACCOUNT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-      </select>
-      <button className="primary">Add</button>
-      <button type="button" onClick={() => setOpen(false)}>Cancel</button>
-      <Notice kind="error">{error}</Notice>
-    </form>
-  );
-}
-
-function MappingStep({ source, busy, onChange, onSheet, onHeaderRow, onContinue, onCancel }) {
+function MappingStep({ source, busy, accounts, accountId, setAccountId, onChange, onMatch, onSheet, onHeaderRow, onContinue, onCancel }) {
   const { mapping: m, headers, dataRows } = source;
   const set = (k, v) => onChange({ ...m, [k]: v });
   const colSelect = (k, label, optional = false) => (
@@ -285,14 +339,57 @@ function MappingStep({ source, busy, onChange, onSheet, onHeaderRow, onContinue,
     </label>
   );
   const preview = useMemo(() => applyMapping(dataRows.slice(0, PREVIEW_ROWS * 3), m, source.headerRow + 2).rows.slice(0, PREVIEW_ROWS), [dataRows, m, source.headerRow]);
-  const ready = m.date >= 0 && m.description >= 0 && (m.amountMode === 'split' ? m.debit >= 0 || m.credit >= 0 : m.amount >= 0) && (m.amountMode !== 'type' || m.type >= 0);
+  const multi = m.account >= 0;
+  const match = multi ? resolveAccountMatch(source, accounts) : {};
+  const setMatch = (name, changes) => onMatch({ ...match, [name]: { ...match[name], ...changes } });
+  const ready = m.date >= 0 && m.description >= 0 && (m.amountMode === 'split' ? m.debit >= 0 || m.credit >= 0 : m.amount >= 0) && (m.amountMode !== 'type' || m.type >= 0)
+    && (multi || Boolean(accountId));
 
   return (
     <section className="card">
       <h2>2. Check the columns</h2>
-      {source.remembered
+      {source.pdf ? (
+        <Notice kind="info">This came from a PDF. Check the preview: every transaction should be there, with money out as a minus. If the signs are backwards, tick "Purchases show as positive numbers".</Notice>
+      ) : source.remembered
         ? <Notice kind="success">This file has the same columns as one you imported before, so the same settings are used.</Notice>
         : <p className="muted small">These were guessed from the file. Check they look right in the preview below. They'll be remembered for next time.</p>}
+
+      {multi ? (
+        <fieldset className="account-match">
+          <legend>Accounts in this file</legend>
+          <p className="muted small">Each account named in the file goes to one of yours. New ones are created when you import.</p>
+          <ul className="plain-list">
+            {Object.entries(match).map(([name, mt]) => (
+              <li key={name}>
+                <span><strong>{name}</strong></span>
+                <span className="match-controls">
+                  <select aria-label={`Account for ${name}`} value={mt.to} onChange={(e) => setMatch(name, e.target.value === 'new'
+                    ? { to: 'new', name: cleanAccountName(name), type: guessAccountType(name) } : { to: e.target.value })}>
+                    <option value="new">New account</option>
+                    {accounts.filter((a) => !a.archived).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                  {mt.to === 'new' && (
+                    <>
+                      <input aria-label={`Name for new account ${name}`} value={mt.name} onChange={(e) => setMatch(name, { name: e.target.value })} />
+                      <select aria-label={`Type of new account ${name}`} value={mt.type} onChange={(e) => setMatch(name, { type: e.target.value })}>
+                        {ACCOUNT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                      </select>
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </fieldset>
+      ) : !accountId && (
+        <label className="account-pick">Which account is this file for?
+          <select value="" onChange={(e) => setAccountId(e.target.value)}>
+            <option value="">Choose an account…</option>
+            {accounts.filter((a) => !a.archived).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+          <span className="hint">No account yet? Use "+ Add a new account" in step 1.</span>
+        </label>
+      )}
 
       <div className="form-grid">
         {source.sheets.length > 1 && (
@@ -336,17 +433,19 @@ function MappingStep({ source, busy, onChange, onSheet, onHeaderRow, onContinue,
         {colSelect('category', 'Category', true)}
         {colSelect('checkNumber', 'Check number', true)}
         {colSelect('note', 'Note / memo', true)}
+        {colSelect('account', 'Account name (files with several accounts)', true)}
       </div>
 
       <h3>Preview</h3>
       {preview.length ? (
         <div className="table-scroll">
           <table className="grid compact">
-            <thead><tr><th>Date</th><th>Description</th>{m.payee >= 0 && <th>Short name</th>}{m.category >= 0 && <th>Category</th>}<th className="num">Amount</th></tr></thead>
+            <thead><tr><th>Date</th><th>Description</th>{multi && <th>Account</th>}{m.payee >= 0 && <th>Short name</th>}{m.category >= 0 && <th>Category</th>}<th className="num">Amount</th></tr></thead>
             <tbody>
               {preview.map((r) => (
                 <tr key={r.line}>
                   <td>{formatDate(r.date)}</td><td className="wrap">{r.description}</td>
+                  {multi && <td>{r.accountName}</td>}
                   {m.payee >= 0 && <td>{r.payee}</td>}{m.category >= 0 && <td>{r.categoryName}</td>}
                   <td className="num"><Amount value={r.amount} /></td>
                 </tr>
@@ -367,6 +466,8 @@ function MappingStep({ source, busy, onChange, onSheet, onHeaderRow, onContinue,
 }
 
 function ReviewStep({ review, setReview, categories, busy, onBack, onImport }) {
+  const several = review.accounts.length > 1;
+  const accountName = new Map(review.accounts.map((a) => [a.key, a.isNew ? `${a.name} (new)` : a.name]));
   const [showDuplicates, setShowDuplicates] = useState(false);
   const fresh = review.rows.filter((r) => !r.duplicate);
   const dupes = review.rows.length - fresh.length;
@@ -384,6 +485,11 @@ function ReviewStep({ review, setReview, categories, busy, onBack, onImport }) {
         {' '}· {categorized} of {fresh.length} categorized automatically
         {' '}· in {money(total(1))} · out {money(-total(-1))}
       </p>
+      {several && (
+        <p className="muted small">
+          Into {review.accounts.length} accounts: {review.accounts.map((a) => `${accountName.get(a.key)} ${fresh.filter((r) => r.accountKey === a.key).length}`).join(' · ')}
+        </p>
+      )}
 
       {review.errors.length > 0 && (
         <details className="notice warning">
@@ -422,12 +528,13 @@ function ReviewStep({ review, setReview, categories, busy, onBack, onImport }) {
       {shown.length ? (
         <div className="table-scroll tall">
           <table className="grid compact">
-            <thead><tr><th>Date</th><th>Description</th><th>Short name</th><th>Category</th><th className="num">Amount</th></tr></thead>
+            <thead><tr><th>Date</th><th>Description</th>{several && <th>Account</th>}<th>Short name</th><th>Category</th><th className="num">Amount</th></tr></thead>
             <tbody>
               {shown.map((r) => (
                 <tr key={r.key} className={r.duplicate ? 'dim' : ''}>
                   <td className="nowrap">{formatDate(r.date)}</td>
                   <td className="wrap">{r.description}{r.duplicate && <span className="badge">already imported</span>}</td>
+                  {several && <td className="small">{accountName.get(r.accountKey)}</td>}
                   <td><input className="cell-input" value={r.payee} disabled={r.duplicate} onChange={(e) => setRow(r.key, { payee: e.target.value })} aria-label="Short name" /></td>
                   <td>
                     {r.newCategory ? <span className="badge new">{r.newCategory} (new)</span> : (

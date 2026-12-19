@@ -57,6 +57,24 @@ monthly SUMIFS grid, and a grouped monthly budget.
 guess column mapping: signed amount / amount + Debit-Credit column / split debit & credit) → user confirms
 → `normalize.js` (`applyMapping`) → `fingerprint.js` → review screen → insert with
 `upsert(..., { ignoreDuplicates: true })`. `merchant.js` turns descriptions into merchant keys for rules.
+PDF statements: `pdf.js` (pdfjs-dist, loaded only for PDFs) extracts lines, `pdfText.js` parses them into a
+Date/Description/Amount table (sign from written sign → running balance → section heading) that goes through the
+normal mapping step. Files with an Account column (Mint/Monarch) are split per account in `Import.jsx`, creating
+new accounts on import; there is one `import_batches` row per account.
+
+## Getting started & helpers
+
+Dashboard shows `SetupChecklist` until accounts, an import, zero uncategorized, a budget and a balance update exist.
+`#categorize` (hidden page) groups uncategorized transactions by store (`groupByStore` in `rules.js`). Budget's
+"Fill from my spending" uses `suggestBudget` in `finance.js`. The menu badge reads `uncategorized` from DataContext
+(call `refreshUncategorized()` after changing categories). Installable as a home-screen app: `public/manifest.webmanifest`,
+`src/lib/install.js` (no service worker on purpose, so deploys are never cached stale).
+
+## Browser scenarios (e2e/)
+
+`node e2e/scenarios.mjs [names]` with `E2E_EMAIL`/`E2E_PASSWORD` set to the throwaway test login and
+`npx vite preview --port 4173` running. They wipe that login's data first. Fixtures are made-up; regenerate the PDF with
+`node e2e/make-pdf-fixture.mjs`. On Windows run Vitest from `F:\` (upper-case drive) or it fails to load.
 
 ## Commands
 

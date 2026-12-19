@@ -8,7 +8,9 @@ import { parseCsvText } from './importers/readFile.js';
 import { findHeaderRow, guessMapping, guessFlip } from './importers/detect.js';
 import { applyMapping } from './importers/normalize.js';
 import { parseOfx } from './importers/ofx.js';
-import { averageSummary, DEFAULT_CATEGORIES, findCategory, guessKind, monthlySummary, netWorth, yearStartBaseline } from './finance.js';
+import { averageSummary, DEFAULT_CATEGORIES, findCategory, guessAccountType, guessKind, monthlySummary, netWorth, suggestBudget, yearStartBaseline } from './finance.js';
+import { groupByStore } from './rules.js';
+import { itemsToLines, parseStatementLines } from './importers/pdfText.js';
 import { starterMatch } from './starterRules.js';
 
 describe('parseAmount', () => {
@@ -246,5 +248,122 @@ describe('totals match the Excel sheet', () => {
     expect(yearStartBaseline(snaps[3], snaps).date).toBe('2026-01-01');
     expect(yearStartBaseline(snaps[1], snaps).date).toBe('2025-01-01');
     expect(yearStartBaseline(snaps[0], snaps)).toBeNull();
+  });
+});
+
+describe('PDF statements', () => {
+  it('reads a checking statement with a running balance (signs from the balance)', () => {
+    const lines = [
+      'Springfield Credit Union',
+      'Statement Period: 11/01/2026 through 11/30/2026',
+      'Beginning Balance  $1,500.00',
+      'Date  Description  Amount  Balance',
+      '11/03  AEP OHIO UTILITY PAYMENT  101.33  1,398.67',
+      '11/05  ACME CORP PAYROLL  2,450.00  3,848.67',
+      '11/12  KROGER #0412 SPRINGFIELD IL  73.08  3,775.59',
+      'Ending Balance  $3,775.59',
+      'Page 1 of 2',
+    ];
+    const { rows, found } = parseStatementLines(lines, '2026-12-18');
+    expect(found).toBe(3);
+    expect(rows[0]).toEqual(['Date', 'Description', 'Amount']);
+    expect(rows.slice(1)).toEqual([
+      ['2026-11-03', 'AEP OHIO UTILITY PAYMENT', -101.33],
+      ['2026-11-05', 'ACME CORP PAYROLL', 2450],
+      ['2026-11-12', 'KROGER #0412 SPRINGFIELD IL', -73.08],
+    ]);
+  });
+
+  it('uses section headings when there is no balance column, and spans a new year', () => {
+    const lines = [
+      'Statement closing date January 10, 2027',
+      'Deposits and other credits',
+      '12/29  Online transfer from savings  300.00',
+      'Withdrawals and other debits',
+      '12/30  SHELL OIL 57444  41.02',
+      '01/04  NETFLIX.COM  15.49',
+      'Total withdrawals  56.51',
+    ];
+    expect(parseStatementLines(lines, '2027-01-12').rows.slice(1)).toEqual([
+      ['2026-12-29', 'Online transfer from savings', 300],
+      ['2026-12-30', 'SHELL OIL 57444', -41.02],
+      ['2027-01-04', 'NETFLIX.COM', -15.49],
+    ]);
+  });
+
+  it('keeps written signs and handles card statements with two dates', () => {
+    const lines = [
+      'Opening/Closing Date 11/16/26 - 12/15/26',
+      'Dec 01  Dec 02  PAYMENT THANK YOU  -500.00',
+      'Nov 20  Nov 21  TARGET 00012345  54.21',
+      '11/25  11/26  REFUND AMAZON  12.00 CR',
+    ];
+    expect(parseStatementLines(lines, '2026-12-18').rows.slice(1)).toEqual([
+      ['2026-12-01', 'PAYMENT THANK YOU', -500],
+      ['2026-11-20', 'TARGET 00012345', 54.21],
+      ['2026-11-25', 'REFUND AMAZON', 12],
+    ]);
+  });
+
+  it('joins positioned words into lines with column gaps', () => {
+    const items = [
+      { text: '11/03', x: 50, y: 700, w: 25, h: 10 },
+      { text: 'AEP OHIO', x: 100, y: 700.5, w: 45, h: 10 },
+      { text: 'UTILITY', x: 148, y: 700, w: 35, h: 10 },
+      { text: '101.33', x: 400, y: 700, w: 30, h: 10 },
+      { text: 'Header', x: 50, y: 750, w: 30, h: 10 },
+    ];
+    expect(itemsToLines(items)).toEqual(['Header', '11/03  AEP OHIO UTILITY  101.33']);
+  });
+});
+
+describe('new-user helpers 2', () => {
+  it('guesses account types from names', () => {
+    expect(guessAccountType('Joint Checking (...2291)')).toBe('checking');
+    expect(guessAccountType('Sapphire Card')).toBe('credit_card');
+    expect(guessAccountType('High Yield Savings')).toBe('savings');
+    expect(guessAccountType('Fidelity 401k')).toBe('retirement');
+    expect(guessAccountType('Car Loan')).toBe('loan');
+  });
+
+  it('finds an Account column in multi-account exports', () => {
+    const headers = ['Date', 'Merchant', 'Category', 'Account', 'Original Statement', 'Notes', 'Amount', 'Tags'];
+    const sample = [['2026-12-14', 'Kroger', 'Groceries', 'Joint Checking', 'KROGER #0412', '', '-86.19', '']];
+    const m = guessMapping(headers, sample);
+    expect(m.account).toBe(3);
+    expect(applyMapping(sample, m).rows[0].accountName).toBe('Joint Checking');
+  });
+
+  it('groups uncategorized transactions by store', () => {
+    const groups = groupByStore([
+      { id: 1, description: 'KROGER #0412 SPRINGFIELD IL', amount: -10, payee: '' },
+      { id: 2, description: 'KROGER #0999 SPRINGFIELD IL', amount: -20, payee: '' },
+      { id: 3, description: 'CHECK 1043', amount: -1200, payee: '' },
+      { id: 4, description: 'CHECK 1044', amount: -1200, payee: '' },
+      { id: 5, description: 'NETFLIX.COM 866-579-7172 CA', amount: -15.49, payee: 'Netflix' },
+    ]);
+    expect(groups.map((g) => [g.key, g.rows.length, g.rule])).toEqual([
+      ['CHECK', 2, false], ['KROGER', 2, true], ['NETFLIX.COM', 1, true],
+    ]);
+    expect(groups[1].total).toBe(-30);
+    expect(groups[2].label).toBe('Netflix');
+  });
+
+  it('suggests budget lines from average spending', () => {
+    const cats = [
+      { id: 'g', name: 'Groceries', kind: 'expense' },
+      { id: 'r', name: 'Rent', kind: 'expense' },
+      { id: 'p', name: 'Paycheck', kind: 'income' },
+      { id: 't', name: 'Transfer', kind: 'ignore' },
+    ];
+    const byId = new Map(cats.map((c) => [c.id, c]));
+    const tx = [
+      { date: '2026-10-03', amount: -401, category_id: 'g' }, { date: '2026-11-03', amount: -500, category_id: 'g' },
+      { date: '2026-10-01', amount: -1200, category_id: 'r' }, { date: '2026-11-01', amount: -1200, category_id: 'r' },
+      { date: '2026-10-15', amount: 4900, category_id: 'p' }, { date: '2026-11-15', amount: 4904, category_id: 'p' },
+      { date: '2026-11-20', amount: -300, category_id: 't' },
+    ];
+    const s = suggestBudget(monthlySummary(tx, byId), ['2026-11', '2026-10'], cats, [{ category_id: 'r', amount: 1200 }]);
+    expect(s.map((x) => [x.category.name, x.amount])).toEqual([['Paycheck', 4900], ['Groceries', 460]]);
   });
 });

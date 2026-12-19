@@ -8,9 +8,10 @@ import { todayISO } from '../lib/dates.js';
 import { loadSnapshots } from '../lib/queries.js';
 import { check, fetchAll, supabase } from '../lib/supabase.js';
 import { CategorySelect, Modal, Notice } from '../components/ui.jsx';
+import { InstallApp } from '../components/InstallApp.jsx';
 
 export function Settings() {
-  const { accounts, categories, rules, settings, userId, reload, session } = useData();
+  const { accounts, categories, rules, settings, userId, reload, refreshUncategorized, session } = useData();
   const [notice, setNotice] = useState({ kind: '', text: '' });
   const [closing, setClosing] = useState(null);
 
@@ -83,7 +84,7 @@ export function Settings() {
           onAdd={(name, kind) => run(async () => check(await q('categories').insert({ user_id: userId, name, kind, sort_order: categories.length })), 'Category added.')} />
       </section>
 
-      <RulesSection rules={rules} categories={categories} run={run} q={q} setNotice={setNotice} />
+      <RulesSection rules={rules} categories={categories} run={run} q={q} setNotice={setNotice} onApplied={refreshUncategorized} />
 
       <section className="card">
         <h2>Retirement goal</h2>
@@ -96,6 +97,17 @@ export function Settings() {
         <CloseAccount account={closing} accounts={accounts} userId={userId} onClose={() => setClosing(null)}
           onDone={async (text) => { setClosing(null); await reload(); setNotice({ kind: 'success', text }); }} />
       )}
+
+      <section className="card">
+        <h2>Phone app</h2>
+        <p className="small">Put the tracker on your home screen and it opens full screen, like an app. Nothing to download from an app store.</p>
+        <InstallApp />
+        {localStorage.getItem('setupHidden') === '1' && (
+          <button className="link small" onClick={() => { localStorage.removeItem('setupHidden'); setNotice({ kind: 'success', text: 'The Getting started checklist is back on the Dashboard.' }); }}>
+            Show the Getting started checklist again
+          </button>
+        )}
+      </section>
 
       <section className="card">
         <h2>Your login</h2>
@@ -199,7 +211,7 @@ function CloseAccount({ account, accounts, userId, onClose, onDone }) {
   );
 }
 
-function RulesSection({ rules, categories, run, q, setNotice }) {
+function RulesSection({ rules, categories, run, q, setNotice, onApplied }) {
   const [filter, setFilter] = useState('');
   const names = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
   const shown = rules.filter((r) => !filter || r.pattern.includes(filter.toUpperCase()) || r.payee.toLowerCase().includes(filter.toLowerCase()) || (names.get(r.category_id) || '').toLowerCase().includes(filter.toLowerCase()));
@@ -223,6 +235,7 @@ function RulesSection({ rules, categories, run, q, setNotice }) {
         }
         n += ids.length;
       }
+      onApplied();
       setNotice({ kind: 'success', text: `Categorized ${n} of ${open.length} uncategorized transaction${open.length === 1 ? '' : 's'}.` });
     } catch (e) {
       setNotice({ kind: 'error', text: e.message });

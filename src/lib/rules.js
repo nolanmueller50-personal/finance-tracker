@@ -46,3 +46,22 @@ function mostCommon(values) {
 export function titleCase(text) {
   return String(text || '').toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase());
 }
+
+/**
+ * Group uncategorized transactions by store. Words like "CHECK 1043" that
+ * aren't a store are grouped by their text without numbers, and get no rule.
+ */
+export function groupByStore(transactions) {
+  const groups = new Map();
+  for (const t of transactions) {
+    const merchant = merchantKey(t.description);
+    const key = merchant || normalizeDescription(t.description).replace(/[\d#*.\-/]+/g, ' ').replace(/\s+/g, ' ').trim() || '(no description)';
+    if (!groups.has(key)) groups.set(key, { key, rule: Boolean(merchant), rows: [], total: 0 });
+    const g = groups.get(key);
+    g.rows.push(t);
+    g.total += Number(t.amount);
+  }
+  return [...groups.values()]
+    .map((g) => ({ ...g, total: Math.round(g.total * 100) / 100, label: g.rows.find((r) => r.payee)?.payee || titleCase(g.key) }))
+    .sort((a, b) => b.rows.length - a.rows.length || Math.abs(b.total) - Math.abs(a.total));
+}

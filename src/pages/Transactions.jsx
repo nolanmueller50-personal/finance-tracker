@@ -7,7 +7,7 @@ import { check, supabase } from '../lib/supabase.js';
 import { Amount, CategorySelect, Empty, Modal, Notice } from '../components/ui.jsx';
 
 export function Transactions({ params }) {
-  const { categories, accounts, rememberCategory, userId } = useData();
+  const { categories, accounts, rememberCategory, refreshUncategorized, uncategorized, userId } = useData();
   const [filters, setFilters] = useState(() => ({
     month: params.get('month') || (params.get('filter') === 'uncategorized' ? 'all' : ''),
     accountId: params.get('account') || '',
@@ -63,6 +63,7 @@ export function Transactions({ params }) {
     try {
       check(await supabase.from('transactions').update(changes).eq('id', t.id));
       patch(t.id, changes);
+      if ('category_id' in changes) refreshUncategorized();
       const next = { ...t, ...changes };
       if (next.category_id && ('category_id' in changes || 'payee' in changes)) {
         const { count, undo } = await rememberCategory(next);
@@ -121,6 +122,12 @@ export function Transactions({ params }) {
 
       <Notice kind={notice.kind} onClose={() => setNotice({ kind: '', text: '' })}>{notice.text}</Notice>
 
+      {uncategorized > 1 && (
+        <Notice kind="warning">
+          {uncategorized} transactions need a category. <a href="#categorize">Categorize them by store →</a> (one pick per store)
+        </Notice>
+      )}
+
       {!accounts.length && <Notice kind="info">Add an account in <a href="#settings">Settings</a> or <a href="#import">import a statement</a> to get started.</Notice>}
 
       {rows === null ? <div className="loading-screen">Loading…</div> : rows.length === 0 ? (
@@ -158,6 +165,7 @@ export function Transactions({ params }) {
           onSaved={async (saved, isNew) => {
             setEditing(null);
             if (saved?.category_id) await rememberCategory(saved);
+            refreshUncategorized();
             setNotice({ kind: 'success', text: isNew ? 'Transaction added.' : saved ? 'Transaction saved.' : 'Transaction deleted.' });
             load();
           }}

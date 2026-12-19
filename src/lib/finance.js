@@ -184,3 +184,38 @@ export function yearStartBaseline(snapshot, snapshots) {
   }
   return best;
 }
+
+/** Guess an account type from its name, e.g. for accounts named in a multi-account export. */
+export function guessAccountType(name) {
+  const n = String(name || '').toLowerCase();
+  if (/credit|card|visa|mastercard|amex|discover|sapphire|freedom|venture|quicksilver/.test(n)) return 'credit_card';
+  if (/mortgage/.test(n)) return 'mortgage';
+  if (/loan|auto|student/.test(n)) return 'loan';
+  if (/401|403|ira|roth|retire|pension|tsp/.test(n)) return 'retirement';
+  if (/hsa|health sav/.test(n)) return 'hsa';
+  if (/brokerage|invest|stock|fidelity|vanguard|schwab|robinhood/.test(n)) return 'investment';
+  if (/saving|money market|mmkt/.test(n)) return 'savings';
+  return 'checking';
+}
+
+/**
+ * Budget lines suggested from actual spending: for each income, spending and
+ * investing category that has no budget line yet, the monthly average over
+ * `monthKeys` (from a monthlySummary). Spending is rounded up to the next $10,
+ * income and investing to the nearest $10.
+ * Returns [{ category, kind, average, amount }], largest first within each kind.
+ */
+export function suggestBudget(summary, monthKeys, categories, budgetItems) {
+  const linked = new Set(budgetItems.map((it) => it.category_id).filter(Boolean));
+  const avg = averageSummary(summary, monthKeys);
+  const out = [];
+  for (const c of categories) {
+    if (!['income', 'expense', 'savings'].includes(c.kind) || linked.has(c.id)) continue;
+    const average = avg.byCategory.get(c.id) || 0;
+    if (average <= 0) continue;
+    const amount = c.kind === 'expense' ? Math.ceil(average / 10) * 10 : Math.max(10, Math.round(average / 10) * 10);
+    out.push({ category: c, kind: c.kind, average, amount });
+  }
+  const order = { income: 0, expense: 1, savings: 2 };
+  return out.sort((a, b) => order[a.kind] - order[b.kind] || b.amount - a.amount);
+}

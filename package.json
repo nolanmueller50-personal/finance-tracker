@@ -17,6 +17,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
     "papaparse": "^5.7.2",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "read-excel-file": "^9.3.29"

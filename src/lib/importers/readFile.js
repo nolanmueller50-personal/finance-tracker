@@ -4,7 +4,8 @@ import { looksLikeOfx, parseOfx } from './ofx.js';
 /**
  * Read an uploaded statement file.
  * Returns either { kind: 'ofx', transactions, accountHint }
- * or { kind: 'table', sheets: [{ name, rows }] } where rows are arrays of cells.
+ * or { kind: 'table', sheets: [{ name, rows }] } where rows are arrays of cells
+ * (PDF statements are turned into a Date / Description / Amount table, with pdf: true).
  */
 export async function readStatementFile(file) {
   const name = file.name.toLowerCase();
@@ -13,7 +14,13 @@ export async function readStatementFile(file) {
     throw new Error('Old-style .xls files cannot be read. Open it in Excel and "Save As" .xlsx or .csv, or download CSV from your bank.');
   }
   if (name.endsWith('.pdf')) {
-    throw new Error('PDF statements are not supported yet. Most banks let you download transactions as CSV, Excel or OFX/QFX instead.');
+    const { readPdfLines } = await import('./pdf.js');
+    const { parseStatementLines } = await import('./pdfText.js');
+    const { rows, found } = parseStatementLines(await readPdfLines(file));
+    if (!found) {
+      throw new Error('No transactions could be found in this PDF. If it is a scanned image there is no text to read. Try downloading CSV, Excel or OFX/QFX from your bank instead.');
+    }
+    return { kind: 'table', pdf: true, sheets: [{ name: file.name, rows }] };
   }
 
   if (name.endsWith('.xlsx') || name.endsWith('.xlsm')) {

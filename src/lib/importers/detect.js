@@ -32,7 +32,8 @@ const share = (values, test) => {
  * Guess which column is which. Returns a mapping object the import screen shows
  * for the user to confirm:
  * { date, description, amountMode: 'signed'|'type'|'split', amount, type, debit,
- *   credit, payee, category, checkNumber, note, dateFormat, flipSign }
+ *   credit, payee, category, checkNumber, note, account, dateFormat, flipSign }
+ * `account` is a column naming the account, in exports that hold several (Mint, Monarch…).
  * Column values are indexes, or -1 when not used.
  */
 export function guessMapping(headers, sample) {
@@ -50,7 +51,7 @@ export function guessMapping(headers, sample) {
   const isNumberCol = (i) => share(col(i), (v) => parseAmount(v) !== null) > 0.8;
   const isTypeCol = (i) => share(col(i), (v) => TYPE_WORDS.has(cellText(v).toLowerCase())) > 0.8;
 
-  const m = { date: -1, description: -1, amountMode: 'signed', amount: -1, type: -1, debit: -1, credit: -1, payee: -1, category: -1, checkNumber: -1, note: -1, dateFormat: 'mdy', flipSign: false };
+  const m = { date: -1, description: -1, amountMode: 'signed', amount: -1, type: -1, debit: -1, credit: -1, payee: -1, category: -1, checkNumber: -1, note: -1, account: -1, dateFormat: 'mdy', flipSign: false };
 
   m.date = pick([/^(transaction|trans|posted|posting|processed|booking) date$/, /^date$/, /date/], isDateCol);
   if (m.date < 0) {
@@ -72,6 +73,8 @@ export function guessMapping(headers, sample) {
     if (m.amount >= 0 && m.type >= 0) m.amountMode = 'type';
   }
 
+  // Only a column that names the account, not an account number.
+  m.account = pick([/^(account|account name|account_name)$/], (i) => share(col(i), (v) => /[a-z]/i.test(cellText(v))) > 0.8);
   m.description = pick([/^description$/, /description|details|narrative|memo|payee|merchant|name/, /transaction/]);
   m.category = pick([/categor/]);
   m.payee = pick([/^(payee|merchant|label|transaction|name)$/]);

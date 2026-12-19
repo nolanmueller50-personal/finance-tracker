@@ -40,8 +40,17 @@ export function note(scenario, kind, text) {
   console.log(`[${scenario}] ${kind.toUpperCase()}: ${text}`);
 }
 
+/** Browsers still open; closed by closeAll() even when a scenario stops early. */
+const open = new Set();
+export async function closeAll() {
+  for (const b of open) await b.close().catch(() => {});
+  open.clear();
+}
+
 export async function openApp({ phone = false } = {}) {
   const browser = await chromium.launch();
+  open.add(browser);
+  browser.on('disconnected', () => open.delete(browser));
   const context = await browser.newContext(phone ? devices['iPhone 13'] : { viewport: { width: 1280, height: 860 } });
   const page = await context.newPage();
   page.errors = [];
@@ -68,7 +77,8 @@ export async function go(page, hash) {
   await page.waitForFunction(() => !document.querySelector('.main .loading-screen'), null, { timeout: 15000 });
 }
 
-/** Import a statement file through the Import page. Returns the review summary and result text. */
+/** Import a statement file through the Import page. Returns the review summary and result text.
+ *  Give `account` (existing), `newAccount` ({ name, type }) or neither (the file names its accounts). */
 export async function importFile(page, { account, newAccount, file, beforeContinue, beforeImport }) {
   await go(page, 'import');
   if (newAccount) {
@@ -77,9 +87,9 @@ export async function importFile(page, { account, newAccount, file, beforeContin
     await page.locator('.inline-form select').selectOption(newAccount.type);
     await page.locator('.inline-form').getByRole('button', { name: 'Add', exact: true }).click();
     await page.waitForFunction((n) => [...document.querySelectorAll('select option:checked')].some((o) => o.textContent === n), newAccount.name);
-  } else {
-    await page.getByLabel('Account').selectOption({ label: account });
-  }
+  } else if (account) {
+    await page.getByLabel('Account', { exact: true }).selectOption({ label: account });
+  } // neither: a file that names its own accounts
   await page.locator('input[type=file]').setInputFiles(file);
   const mapping = page.getByRole('heading', { name: '2. Check the columns' });
   const review = page.getByRole('heading', { name: '3. Review and import' });

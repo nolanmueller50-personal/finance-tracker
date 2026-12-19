@@ -1,6 +1,6 @@
 // Browser scenarios: each one plays a different kind of user from an empty account.
 //   E2E_EMAIL=... E2E_PASSWORD=... node e2e/scenarios.mjs [scenario names...]
-import { fixture, go, importFile, log, note, openApp, resetTestUser, shot } from './lib.mjs';
+import { closeAll, fixture, go, importFile, log, note, openApp, resetTestUser, shot } from './lib.mjs';
 
 const scenarios = {
   /** Never tracked before: adds a checking account and a credit card from two different banks. */
@@ -81,17 +81,117 @@ const scenarios = {
     await resetTestUser();
     const { browser, page } = await openApp();
     const r = await importFile(page, {
-      newAccount: { name: 'Joint Checking', type: 'checking' },
       file: fixture('monarch-export.csv'),
       beforeContinue: async (p) => shot(p, `${S}-1-mapping`),
       beforeImport: async (p) => shot(p, `${S}-2-review`),
     });
-    note(S, 'info', `mapping card: ${r.mappingInfo?.replace(/\s+/g, ' ').slice(0, 400)}`);
+    const accountsPart = r.mappingInfo?.match(/Accounts in this file[\s\S]*?(?=Column names)/)?.[0].replace(/\s+/g, ' ');
+    note(S, 'info', `accounts matched: ${accountsPart || '(none shown)'}`);
     note(S, 'info', `→ ${r.error || r.summary} | ${r.result || ''}`);
-    if (!/Account/.test(r.mappingInfo || '')) note(S, 'issue', 'file has an Account column (2 accounts) but everything goes into the one account picked');
+    if (!accountsPart) note(S, 'bug', 'the Account column was not recognised');
+    await go(page, 'settings');
+    const names = await page.locator('.settings-list').first().locator('li input').evaluateAll((els) => els.map((e) => e.value));
+    note(S, 'info', `accounts after import: ${names.join(', ')}`);
     await go(page, 'dashboard');
-    await page.waitForTimeout(1500);
     note(S, 'info', `dashboard tiles: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** Brand-new user following the Getting started checklist from top to bottom. */
+  async setup() {
+    const S = 'setup';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const progress = async () => (await page.locator('.checklist-card .card-head').innerText()).replace(/\s+/g, ' ');
+    await shot(page, `${S}-1-checklist-empty`);
+    note(S, 'info', `start: ${await progress()}`);
+
+    // Step 1 + 5 at once: accounts are added inside the balance form.
+    await go(page, 'networth');
+    await page.getByRole('button', { name: '+ Update balances' }).click();
+    for (const [name, type] of [['Everyday Checking', 'checking'], ['Rewards Card', 'credit_card']]) {
+      await page.locator('dialog').getByRole('button', { name: /\+ Add (an|another) account/ }).click();
+      await page.locator('dialog').getByLabel('Account name').fill(name);
+      await page.locator('dialog').getByLabel('Account type').selectOption(type);
+      await page.locator('dialog').getByRole('button', { name: 'Add', exact: true }).click();
+      await page.locator('dialog').getByLabel(name, { exact: true }).waitFor();
+    }
+    await page.locator('dialog').getByLabel('Everyday Checking', { exact: true }).fill('4187.25');
+    await page.locator('dialog').getByLabel('Rewards Card', { exact: true }).fill('320');
+    await shot(page, `${S}-2-balances-with-new-accounts`);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    note(S, 'info', `net worth: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+
+    // Step 2: import (a PDF statement this time)
+    const r = await importFile(page, { account: 'Everyday Checking', file: fixture('bank-statement.pdf') });
+    note(S, 'info', `PDF import → ${r.error || r.summary} | ${r.result || ''}`);
+    await go(page, 'dashboard');
+    note(S, 'info', `after import: ${await progress()}`);
+    const badge = await page.locator('.nav-badge').innerText().catch(() => '');
+    note(S, 'info', `menu badge: "${badge.replace(/\s+/g, ' ')}"`);
+
+    // Step 3: categorize by store
+    await page.locator('.checklist').getByRole('link', { name: 'Categorize' }).click();
+    await page.getByRole('heading', { name: 'Categorize by store' }).waitFor();
+    await page.waitForFunction(() => !document.querySelector('.main .loading-screen'));
+    await shot(page, `${S}-3-categorize`);
+    const stores = await page.locator('.store').count();
+    note(S, 'info', `stores to categorize: ${stores} — ${(await page.locator('.store-name').evaluateAll((els) => els.map((e) => e.value))).join(', ')}`);
+    let picks = 0;
+    while (await page.locator('.store').count()) {
+      const first = page.locator('.store').first();
+      const name = (await first.locator('.store-name').inputValue()).toLowerCase();
+      const category = /check/.test(name) ? 'Rent' : /spectrum/.test(name) ? 'Utilities' : 'Misc Expense';
+      await first.locator('.store-cat').selectOption({ label: category });
+      picks++;
+      await page.locator('.notice.success').waitFor();
+      await page.waitForTimeout(500);
+      if (picks > 15) { note(S, 'bug', 'store list does not shrink'); break; }
+    }
+    note(S, 'info', `categorized everything with ${picks} pick(s)`);
+    const undoVisible = await page.getByRole('button', { name: 'Undo' }).isVisible();
+    if (!undoVisible) note(S, 'issue', 'no Undo after categorizing a store');
+
+    // Step 4: budget from spending
+    await go(page, 'budget');
+    await page.getByRole('button', { name: 'Fill from my spending' }).click();
+    await page.locator('.fill-list li, dialog .empty').first().waitFor();
+    await shot(page, `${S}-4-fill-budget`);
+    note(S, 'info', `suggested: ${(await page.locator('.fill-list li').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ')).join(' | ')}`);
+    await page.locator('dialog').getByRole('button', { name: /^Add \d+ line/ }).click();
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    await page.locator('.budget-items li').first().waitFor();
+    note(S, 'info', `budget: ${(await page.locator('.tiles').innerText()).replace(/\s+/g, ' ')}`);
+    await shot(page, `${S}-5-budget-filled`);
+
+    await go(page, 'dashboard');
+    const end = await page.locator('.checklist-card').count() ? await progress() : '(checklist gone)';
+    note(S, 'info', `end: ${end}`);
+    await shot(page, `${S}-6-dashboard`);
+    if (end !== '(checklist gone)') note(S, 'bug', `checklist still showing at the end: ${end}`);
+    if (await page.locator('.nav-badge').count()) note(S, 'bug', 'menu badge still showing after everything is categorized');
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** Only has PDF statements. */
+  async pdf() {
+    const S = 'pdf';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const r = await importFile(page, {
+      newAccount: { name: 'Everyday Checking', type: 'checking' },
+      file: fixture('bank-statement.pdf'),
+      beforeContinue: async (p) => shot(p, `${S}-1-mapping`),
+      beforeImport: async (p) => shot(p, `${S}-2-review`),
+    });
+    note(S, 'info', `→ ${r.error || r.summary} | ${r.result || ''}`);
+    if (!/12 new transactions/.test(r.summary || '')) note(S, 'bug', 'expected 12 transactions from the PDF');
+    if (!/in \$4,900\.00 · out \$1,962\.75/.test(r.summary || '')) note(S, 'bug', `money in/out wrong: ${r.summary}`);
+    const again = await importFile(page, { account: 'Everyday Checking', file: fixture('bank-statement.pdf') });
+    note(S, 'info', `same PDF again → ${again.error || again.summary}`);
     if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
     await browser.close();
   },
@@ -211,8 +311,11 @@ const scenarios = {
     await resetTestUser();
     const { browser, page } = await openApp({ phone: true });
     await shot(page, `${S}-1-dashboard`);
+    if (!(await page.locator('.checklist').count())) note(S, 'bug', 'no Getting started checklist for a new user');
     const r = await importFile(page, { newAccount: { name: 'Chase Checking', type: 'checking' }, file: fixture('chase-checking.csv'), beforeContinue: async (p) => shot(p, `${S}-2-mapping`), beforeImport: async (p) => shot(p, `${S}-3-review`) });
     note(S, 'info', `import → ${r.error || r.summary}`);
+    await go(page, 'categorize');
+    await shot(page, `${S}-4a-categorize`);
     await go(page, 'transactions?filter=uncategorized');
     await shot(page, `${S}-4-transactions`);
     const open = await page.locator('.tx').count();
@@ -224,6 +327,10 @@ const scenarios = {
       if (await undo.isVisible()) { await undo.click(); await page.waitForTimeout(1000); note(S, 'info', `undo: ${await page.locator('.notice').first().innerText()}`); }
     }
     await go(page, 'budget');
+    await page.getByRole('button', { name: 'Fill from my spending' }).click();
+    await page.locator('.fill-list li, dialog .empty').first().waitFor();
+    await shot(page, `${S}-5a-fill-budget`);
+    await page.locator('dialog').getByRole('button', { name: 'Cancel' }).click();
     page.onDialog = (d) => d.accept('Home');
     await page.getByRole('button', { name: '+ Add group' }).click();
     await page.locator('.budget-items li').first().waitFor();
@@ -251,6 +358,8 @@ for (const n of names) {
     await scenarios[n]();
   } catch (e) {
     note(n, 'bug', `scenario stopped: ${e.message.split('\n')[0]}`);
+  } finally {
+    await closeAll();
   }
 }
 console.log(`\n${log.filter((l) => l.kind !== 'info').length} issues/bugs noted`);

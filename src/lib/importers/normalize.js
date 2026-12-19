@@ -7,7 +7,7 @@ const DEBIT_WORDS = /^(debit|dr|d|withdrawal|dbt|expense)$/i;
 /**
  * Apply a column mapping to the data rows of a statement.
  * Money out is negative, money in is positive.
- * Returns { rows: [{ date, description, amount, payee, categoryName, checkNumber, note, line }], errors: [{ line, reason }] }
+ * Returns { rows: [{ date, description, amount, payee, categoryName, checkNumber, note, accountName, line }], errors: [{ line, reason }] }
  * `line` is the 1-based row number in the original file, for error messages.
  */
 export function applyMapping(dataRows, mapping, firstLine = 1) {
@@ -45,6 +45,7 @@ export function applyMapping(dataRows, mapping, firstLine = 1) {
       categoryName: mapping.category >= 0 ? text(r[mapping.category]) : '',
       checkNumber: mapping.checkNumber >= 0 ? text(r[mapping.checkNumber]) : '',
       note: mapping.note >= 0 && mapping.note !== mapping.description ? text(r[mapping.note]) : '',
+      accountName: mapping.account >= 0 ? text(r[mapping.account]) : '',
     });
   });
   return { rows, errors };

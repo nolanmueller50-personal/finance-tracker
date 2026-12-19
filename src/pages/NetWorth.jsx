@@ -8,9 +8,10 @@ import { check, supabase } from '../lib/supabase.js';
 import { Empty, Modal, Notice } from '../components/ui.jsx';
 import { LineChart } from '../components/LineChart.jsx';
 import { Meter } from '../components/Meter.jsx';
+import { NewAccount } from '../components/NewAccount.jsx';
 
 export function NetWorth() {
-  const { accounts, settings, userId } = useData();
+  const { accounts, settings, userId, reload } = useData();
   const [snapshots, setSnapshots] = useState(null);
   const [editing, setEditing] = useState(null); // snapshot or {} for new
   const [error, setError] = useState('');
@@ -45,10 +46,10 @@ export function NetWorth() {
     <>
       <div className="page-head">
         <h1>Net worth</h1>
-        <button className="primary" disabled={!accounts.length} onClick={() => setEditing({})}>+ Update balances</button>
+        <button className="primary" onClick={() => setEditing({})}>+ Update balances</button>
       </div>
 
-      {!accounts.length && <Notice kind="info">Add your accounts first in <a href="#settings">Settings</a> (checking, savings, retirement, loans, property…).</Notice>}
+      {!accounts.length && <Notice kind="info">Click <strong>Update balances</strong>, add your accounts there (checking, savings, retirement, loans, property…) and type what each one holds today.</Notice>}
 
       {latest ? (
         <>
@@ -135,7 +136,7 @@ export function NetWorth() {
       ) : accounts.length > 0 && <Empty>No balances recorded yet. Click "Update balances" to record what's in each account today.</Empty>}
 
       {editing && (
-        <SnapshotForm snapshot={editing} latest={snapshots.at(-1)} accounts={accounts} userId={userId}
+        <SnapshotForm snapshot={editing} latest={snapshots.at(-1)} accounts={accounts} userId={userId} onAccountAdded={reload}
           onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />
       )}
     </>
@@ -144,7 +145,7 @@ export function NetWorth() {
 
 const signed = (n) => (n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}${money0(Math.abs(n))}`);
 
-function SnapshotForm({ snapshot, latest, accounts, userId, onClose, onSaved }) {
+function SnapshotForm({ snapshot, latest, accounts, userId, onAccountAdded, onClose, onSaved }) {
   const isNew = !snapshot.id;
   const source = isNew ? latest : snapshot;
   const list = accounts.filter((a) => !a.archived || snapshot.balances?.has(a.id));
@@ -198,13 +199,15 @@ function SnapshotForm({ snapshot, latest, accounts, userId, onClose, onSaved }) 
               <div className="form-grid">
                 {group.map((a) => (
                   <label key={a.id}>{a.name}
-                    <input inputMode="decimal" value={values[a.id]} placeholder="0" onChange={(e) => setValues({ ...values, [a.id]: e.target.value })} />
+                    <input inputMode="decimal" value={values[a.id] ?? ''} placeholder="0" onChange={(e) => setValues({ ...values, [a.id]: e.target.value })} />
                   </label>
                 ))}
               </div>
             </fieldset>
           ) : null;
         })}
+        {!list.length && <p>Add the accounts you want to track: each bank account, card, retirement account, loan or property.</p>}
+        <NewAccount userId={userId} label={list.length ? '+ Add another account' : '+ Add an account'} onCreated={onAccountAdded} />
         <label>Income / salary note<input value={text.income_note} onChange={(e) => setText({ ...text, income_note: e.target.value })} /></label>
         <label>Notes<textarea rows={3} value={text.notes} onChange={(e) => setText({ ...text, notes: e.target.value })} /></label>
         <label>Goals for next year<textarea rows={2} value={text.goals} onChange={(e) => setText({ ...text, goals: e.target.value })} /></label>
