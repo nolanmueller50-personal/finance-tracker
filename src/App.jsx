@@ -10,6 +10,7 @@ import { NetWorth } from './pages/NetWorth.jsx';
 import { Settings } from './pages/Settings.jsx';
 import { Categorize } from './pages/Categorize.jsx';
 import { TrackerImport } from './pages/TrackerImport.jsx';
+import { Duplicates } from './pages/Duplicates.jsx';
 import { Notice } from './components/ui.jsx';
 
 const PAGES = [
@@ -22,6 +23,7 @@ const PAGES = [
   // Not in the menu: reached from "needs a category" links. The menu highlights Transactions.
   { id: 'categorize', label: 'Categorize', Component: Categorize, hidden: true, menu: 'transactions' },
   { id: 'tracker', label: 'Import a tracker', Component: TrackerImport, hidden: true, menu: 'import' },
+  { id: 'duplicates', label: 'Find duplicates', Component: Duplicates, hidden: true, menu: 'transactions' },
 ];
 
 /** Pages live in the URL hash (#transactions) so the back button works. */

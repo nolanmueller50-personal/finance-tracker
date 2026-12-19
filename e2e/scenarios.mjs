@@ -404,6 +404,67 @@ const scenarios = {
     await browser.close();
   },
 
+  /** Overlapping statements where the bank wrote one charge differently the second time. */
+  async duplicates() {
+    const S = 'duplicates';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const first = await importFile(page, { newAccount: { name: 'Chase Checking', type: 'checking' }, file: fixture('chase-checking.csv') });
+    note(S, 'info', `first statement → ${first.error || first.result}`);
+
+    // The second statement repeats Dec 12-15; the Kroger charge is reworded and moved a day.
+    const second = await importFile(page, {
+      account: 'Chase Checking', file: fixture('chase-checking-overlap.csv'),
+      beforeImport: async (p) => {
+        await shot(p, `${S}-1-review`);
+        // Import it anyway, to make a duplicate for the cleanup page.
+        await p.getByRole('row').filter({ hasText: 'probably already imported' }).getByLabel('Import anyway').check();
+      },
+    });
+    note(S, 'info', `second statement review: ${second.summary}`);
+    if (!/3 already imported/.test(second.summary)) note(S, 'bug', 'the 3 exact repeats should be skipped');
+    if (!/1 probably already imported/.test(second.summary)) note(S, 'bug', 'the reworded Kroger charge should be flagged');
+    if (!/Saved on Dec 14, 2026 as "KROGER #0412 COLUMBUS OH"/.test(second.reviewText)) note(S, 'bug', 'the flag should show the saved transaction');
+    note(S, 'info', `second statement → ${second.error || second.result}`);
+    if (!/Imported 4 transactions/.test(second.result || '')) note(S, 'bug', 'expected 4 imported after ticking Import anyway');
+
+    const count = async () => { await go(page, 'transactions?month=all'); return (await page.getByText(/\d+ transactions? · in/).innerText()).match(/\d+/)[0]; };
+    const before = await count();
+    await page.getByRole('link', { name: 'Find duplicates' }).click();
+    await page.getByRole('heading', { name: 'Find duplicates' }).waitFor();
+    await page.locator('.dup-list, .empty').first().waitFor();
+    await shot(page, `${S}-2-found`);
+    const headings = await page.locator('main h2').allInnerTexts();
+    note(S, 'info', `found: ${headings.join(' | ')}`);
+    if (!headings.includes('Likely duplicates (1)')) note(S, 'bug', 'expected 1 likely duplicate (the Kroger charge)');
+    if (headings.some((h) => /Worth a look/.test(h))) note(S, 'issue', `unexpected "worth a look" pairs: ${await page.locator('.dup-list').last().innerText()}`);
+    await page.getByRole('button', { name: 'Remove 1 duplicate' }).click();
+    await page.locator('.notice').filter({ hasText: 'Removed 1 duplicate' }).waitFor();
+    await page.getByText(/No duplicates found/).waitFor();
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await page.getByRole('heading', { name: 'Likely duplicates (1)' }).waitFor();
+    await page.getByRole('button', { name: 'Remove 1 duplicate' }).click();
+    await page.getByText(/No duplicates found/).waitFor();
+    const after = await count();
+    note(S, 'info', `transactions: ${before} → ${after}`);
+    if (Number(before) - Number(after) !== 1) note(S, 'bug', 'removing should delete exactly one transaction');
+
+    // The same statement again: still nothing new, the reworded charge is flagged again.
+    const again = await importFile(page, { account: 'Chase Checking', file: fixture('chase-checking-overlap.csv') });
+    note(S, 'info', `same statement again: ${again.summary} → ${again.result || again.error}`);
+    if (!/^0 new/.test(again.summary)) note(S, 'bug', 'importing the same statement again should add nothing');
+
+    // Phone layout of the cleanup page.
+    const phone = await openApp({ phone: true });
+    await go(phone.page, 'duplicates');
+    await phone.page.locator('.empty, .dup-list').first().waitFor();
+    const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 2) note(S, 'bug', `duplicates page is ${overflow}px wider than the phone`);
+    for (const pg of [page, phone.page]) if (pg.errors.length) note(S, 'bug', `browser errors: ${pg.errors.join(' | ')}`);
+    await phone.browser.close();
+    await browser.close();
+  },
+
   /** A bank outside the US: semicolons, day-first dates, 1.234,56 amounts, info lines on top. */
   async abroad() {
     const S = 'abroad';

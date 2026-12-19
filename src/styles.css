@@ -416,3 +416,20 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 @media (max-width: 600px) {
   .export-card .export-last { display: block; margin: 0.5rem 0 0; }
 }
+
+/* Possible duplicates (import review, #duplicates) */
+.badge.warn { margin-left: 0; background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--text-primary); }
+.maybe-dup { display: block; margin-top: 0.25rem; color: var(--text-secondary); }
+.maybe-dup .check { display: inline-flex; margin-left: 0.5rem; }
+.dup-list { list-style: none; padding: 0; margin: 0.5rem 0 1rem; display: grid; gap: 0.5rem; }
+.dup-list > li { margin: 0; padding: 0.75rem 1rem; }
+.dup-check { align-items: center; gap: 0.5rem; }
+.dup-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 1rem; margin-top: 0.5rem; }
+.dup-side { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.5rem 0.75rem; border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
+.dup-label { font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.sticky-actions { position: sticky; bottom: 0; background: var(--bg); padding: 0.75rem 0; }
+@media (max-width: 600px) {
+  .dup-pair { grid-template-columns: 1fr; }
+  .sticky-actions { bottom: 4.5rem; }
+}
+.head-actions { display: inline-flex; align-items: center; gap: 1rem; }

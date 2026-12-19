@@ -98,7 +98,10 @@ export function Transactions({ params }) {
     <>
       <div className="page-head">
         <h1>Transactions</h1>
-        <button className="primary" onClick={() => setEditing({})} disabled={!accounts.length}>+ Add transaction</button>
+        <span className="head-actions">
+          <a href="#duplicates" className="small">Find duplicates</a>
+          <button className="primary" onClick={() => setEditing({})} disabled={!accounts.length}>+ Add transaction</button>
+        </span>
       </div>
 
       <div className="filters">

@@ -72,6 +72,12 @@ transactions go first through the Import page (`handoff.js` passes the File in m
 rules), then balances, notes, retirement goal and budget are saved, with Undo. The result is checked against the sheet's
 net worth rows. Fixture: `node e2e/make-tracker-fixture.mjs`.
 
+Duplicates (`src/lib/duplicates.js`): exact repeats are skipped on import by fingerprint. `matchExisting` also flags rows a
+new file holds that are probably already saved under another description or a date a few days off ("Import anyway" to
+keep them), and `#duplicates` (`Duplicates.jsx`, linked from Transactions) lists pairs among saved transactions to remove,
+with Undo. Rules: same account and amount, within `DUPLICATE_DAYS`, never two rows of the same import; identical
+descriptions only count where both statements cover both dates (two real coffees on either side of where files meet).
+
 Export (Settings → "Download your data", `src/lib/exportWorkbook.js`): `buildWorkbook` lays the data out like the original
 workbook (General tracking newest first with "Total …" rows, Transaction tracking with a SUMIFS month grid, Budget with a
 Category column, Accounts with type and Open/Closed). Totals are formulas; `addCachedValues` writes each formula's value into

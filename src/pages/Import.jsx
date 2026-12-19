@@ -4,6 +4,7 @@ import { readStatementFile } from '../lib/importers/readFile.js';
 import { findHeaderRow, guessFlip, guessMapping, headerSignature } from '../lib/importers/detect.js';
 import { applyMapping } from '../lib/importers/normalize.js';
 import { fingerprints } from '../lib/fingerprint.js';
+import { DUPLICATE_DAYS, matchExisting, shiftDate } from '../lib/duplicates.js';
 import { learnRules, matchRule } from '../lib/rules.js';
 import { ACCOUNT_TYPES, CATEGORY_KINDS, findCategory, guessAccountType, guessKind } from '../lib/finance.js';
 import { starterMatch } from '../lib/starterRules.js';
@@ -165,8 +166,14 @@ export function ImportPage() {
     }
     const dates = rows.map((r) => r.date).sort();
     const existingIds = [...byAccount.keys()].filter((k) => !k.startsWith('new:'));
-    const existing = new Set(existingIds.length ? (await fetchAll(() => supabase.from('transactions').select('account_id, fingerprint')
-      .in('account_id', existingIds).gte('date', dates[0]).lte('date', dates.at(-1)).order('id'))).map((t) => `${t.account_id}|${t.fingerprint}`) : []);
+    // Saved transactions around these dates: exact repeats (same fingerprint) are skipped, and
+    // the rest are checked for the same charge written a little differently (see duplicates.js).
+    const saved = existingIds.length ? await fetchAll(() => supabase.from('transactions').select('id, account_id, date, amount, description, fingerprint')
+      .in('account_id', existingIds).gte('date', shiftDate(dates[0], -DUPLICATE_DAYS)).lte('date', shiftDate(dates.at(-1), DUPLICATE_DAYS)).order('id')) : [];
+    const existing = new Set(saved.map((t) => `${t.account_id}|${t.fingerprint}`));
+    const fileKeys = new Set(rows.map((r, i) => `${r.accountKey}|${fps[i]}`));
+    const maybe = matchExisting(rows.map((r, i) => ({ ...r, duplicate: existing.has(`${r.accountKey}|${fps[i]}`) })),
+      saved.filter((t) => !fileKeys.has(`${t.account_id}|${t.fingerprint}`)));
     const accountList = [...byAccount.keys()].map((key) => {
       if (key.startsWith('new:')) {
         const named = key.slice(4);
@@ -204,7 +211,11 @@ export function ImportPage() {
         newCategory = r.categoryName;
         if (!newCats.has(r.categoryName.toLowerCase())) newCats.set(r.categoryName.toLowerCase(), { name: r.categoryName, kind: guessKind(r.categoryName) });
       }
-      return { ...r, key: i, fingerprint: fps[i], duplicate: existing.has(`${r.accountKey}|${fps[i]}`), category_id, newCategory, payee };
+      const similar = maybe.get(i);
+      return {
+        ...r, key: i, fingerprint: fps[i], duplicate: existing.has(`${r.accountKey}|${fps[i]}`) || Boolean(similar),
+        maybe: similar ? { date: similar.date, description: similar.description } : null, category_id, newCategory, payee,
+      };
     });
     setReview({ rows: out, errors, newCategories: [...newCats.values()], renamed: [...renamed], fileName, accounts: accountList, balances });
   }
@@ -317,7 +328,8 @@ export function ImportPage() {
         <p className="muted small">
           Download transactions from your bank's website as <strong>CSV</strong>, <strong>Excel (.xlsx)</strong> or <strong>OFX/QFX</strong> (sometimes called "Quicken" or "Money" format).
           A <strong>PDF statement</strong> works too; check the preview, since PDFs are harder to read.
-          Overlapping date ranges are fine — transactions already imported are skipped.
+          Overlapping date ranges are fine — transactions already imported are skipped, and ones the bank wrote a little
+          differently the second time are flagged for you. To clean up ones already saved twice, use <a href="#duplicates">Find duplicates</a>.
         </p>
         <p className="muted small">
           Moving from Mint, Monarch or another app? Its export can hold all your accounts in one file: pick the file without choosing an account, and match the accounts in the next step.
@@ -533,9 +545,12 @@ function ReviewStep({ review, setReview, categories, busy, onBack, onImport }) {
   const accountName = new Map(review.accounts.map((a) => [a.key, a.isNew ? `${a.name} (new)` : a.name]));
   const [showDuplicates, setShowDuplicates] = useState(false);
   const fresh = review.rows.filter((r) => !r.duplicate);
-  const dupes = review.rows.length - fresh.length;
+  const maybes = review.rows.filter((r) => r.maybe);
+  const skippedMaybes = maybes.filter((r) => r.duplicate).length;
+  const dupes = review.rows.filter((r) => r.duplicate && !r.maybe).length;
   const categorized = fresh.filter((r) => r.category_id || r.newCategory).length;
-  const shown = showDuplicates ? review.rows : fresh;
+  // Rows that might already be saved always show, so they can be checked.
+  const shown = showDuplicates ? review.rows : review.rows.filter((r) => !r.duplicate || r.maybe);
   const setRow = (key, changes) => setReview({ ...review, rows: review.rows.map((r) => (r.key === key ? { ...r, ...changes } : r)) });
   const total = (sign) => fresh.filter((r) => Math.sign(r.amount) === sign).reduce((s, r) => s + r.amount, 0);
 
@@ -545,6 +560,7 @@ function ReviewStep({ review, setReview, categories, busy, onBack, onImport }) {
       <p>
         <strong>{fresh.length}</strong> new transaction{fresh.length === 1 ? '' : 's'}
         {dupes > 0 && <> · {dupes} already imported (will be skipped)</>}
+        {skippedMaybes > 0 && <> · {skippedMaybes} probably already imported (skipped unless you tick "Import anyway")</>}
         {' '}· {categorized} of {fresh.length} categorized automatically
         {' '}· in {money(total(1))} · out {money(-total(-1))}
       </p>
@@ -594,9 +610,19 @@ function ReviewStep({ review, setReview, categories, busy, onBack, onImport }) {
             <thead><tr><th>Date</th><th>Description</th>{several && <th>Account</th>}<th>Short name</th><th>Category</th><th className="num">Amount</th></tr></thead>
             <tbody>
               {shown.map((r) => (
-                <tr key={r.key} className={r.duplicate ? 'dim' : ''}>
+                <tr key={r.key} className={r.duplicate && !r.maybe ? 'dim' : ''}>
                   <td className="nowrap">{formatDate(r.date)}</td>
-                  <td className="wrap">{r.description}{r.duplicate && <span className="badge">already imported</span>}</td>
+                  <td className="wrap">
+                    {r.description}
+                    {r.duplicate && !r.maybe && <span className="badge">already imported</span>}
+                    {r.maybe && (
+                      <span className="maybe-dup small">
+                        <span className="badge warn">probably already imported</span>
+                        {' '}Saved on {formatDate(r.maybe.date)} as "{r.maybe.description}".
+                        <label className="check"><input type="checkbox" checked={!r.duplicate} onChange={(e) => setRow(r.key, { duplicate: !e.target.checked })} /> Import anyway</label>
+                      </span>
+                    )}
+                  </td>
                   {several && <td className="small">{accountName.get(r.accountKey)}</td>}
                   <td><input className="cell-input" value={r.payee} disabled={r.duplicate} onChange={(e) => setRow(r.key, { payee: e.target.value })} aria-label="Short name" /></td>
                   <td>
