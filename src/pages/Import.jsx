@@ -13,6 +13,8 @@ import { money } from '../lib/money.js';
 import { check, fetchAll, inChunks, supabase } from '../lib/supabase.js';
 import { Amount, CategorySelect, Empty, Notice } from '../components/ui.jsx';
 import { NewAccount } from '../components/NewAccount.jsx';
+import { ColumnMapper } from '../components/ColumnMapper.jsx';
+import { missingRoles } from '../lib/importers/mapping.js';
 import { AddToNetWorth } from '../components/AddToNetWorth.jsx';
 import { balanceForAccount, endingBalanceFromRows } from '../lib/balances.js';
 import { analyzeWorkbook } from '../lib/importers/tracker.js';
@@ -403,21 +405,11 @@ export function ImportPage() {
 
 function MappingStep({ source, busy, accounts, accountId, setAccountId, onChange, onMatch, onSheet, onHeaderRow, onContinue, onCancel }) {
   const { mapping: m, headers, dataRows } = source;
-  const set = (k, v) => onChange({ ...m, [k]: v });
-  const colSelect = (k, label, optional = false) => (
-    <label>{label}
-      <select value={m[k]} onChange={(e) => set(k, Number(e.target.value))}>
-        <option value={-1}>{optional ? '(not in this file)' : 'Choose a column…'}</option>
-        {headers.map((h, i) => <option key={i} value={i}>{h}</option>)}
-      </select>
-    </label>
-  );
   const preview = useMemo(() => applyMapping(dataRows.slice(0, PREVIEW_ROWS * 3), m, source.headerRow + 2).rows.slice(0, PREVIEW_ROWS), [dataRows, m, source.headerRow]);
   const multi = m.account >= 0;
   const match = multi ? resolveAccountMatch(source, accounts) : {};
   const setMatch = (name, changes) => onMatch({ ...match, [name]: { ...match[name], ...changes } });
-  const ready = m.date >= 0 && m.description >= 0 && (m.amountMode === 'split' ? m.debit >= 0 || m.credit >= 0 : m.amount >= 0) && (m.amountMode !== 'type' || m.type >= 0)
-    && (multi || Boolean(accountId));
+  const ready = !missingRoles(m).length && (multi || Boolean(accountId));
 
   return (
     <section className="card">
@@ -426,7 +418,7 @@ function MappingStep({ source, busy, accounts, accountId, setAccountId, onChange
         <Notice kind="info">This came from a PDF. Check the preview: every transaction should be there, with money out as a minus. If the signs are backwards, tick "Purchases show as positive numbers".</Notice>
       ) : source.remembered
         ? <Notice kind="success">This file has the same columns as one you imported before, so the same settings are used.</Notice>
-        : <p className="muted small">These were guessed from the file. Check they look right in the preview below. They'll be remembered for next time.</p>}
+        : <p className="muted small">Each column of your file is below, with a few of its values and how it will be used (guessed from the file). Check "How it will import" at the bottom. Your choices are remembered for next time.</p>}
 
       {multi ? (
         <fieldset className="account-match">
@@ -465,53 +457,25 @@ function MappingStep({ source, busy, accounts, accountId, setAccountId, onChange
         </label>
       )}
 
-      <div className="form-grid">
-        {source.sheets.length > 1 && (
-          <label>Sheet
-            <select value={source.sheetIndex} onChange={(e) => onSheet(Number(e.target.value))}>
-              {source.sheets.map((s, i) => <option key={i} value={i}>{s.name}</option>)}
-            </select>
-          </label>
-        )}
+      {source.sheets.length > 1 && (
+        <label className="sheet-pick">Sheet
+          <select value={source.sheetIndex} onChange={(e) => onSheet(Number(e.target.value))}>
+            {source.sheets.map((s, i) => <option key={i} value={i}>{s.name}</option>)}
+          </select>
+        </label>
+      )}
+
+      <ColumnMapper headers={headers} dataRows={dataRows} mapping={m} onChange={onChange} pdf={source.pdf} />
+
+      <details className="more-settings small">
+        <summary>More settings</summary>
         <label>Column names are on row
           <input type="number" min={0} max={50} value={source.headerRow + 1} onChange={(e) => onHeaderRow(Math.max(-1, Number(e.target.value) - 1))} />
-          <span className="hint">0 = the file has no column names</span>
+          <span className="hint">0 = the file has no column names. Change this if the column names above look like data.</span>
         </label>
-        {colSelect('date', 'Date')}
-        <label>Date format
-          <select value={m.dateFormat} onChange={(e) => set('dateFormat', e.target.value)}>
-            <option value="mdy">Month first (12/31/2026)</option>
-            <option value="dmy">Day first (31/12/2026)</option>
-            <option value="ymd">Year first (2026-12-31)</option>
-          </select>
-        </label>
-        {colSelect('description', 'Description')}
-        <label>How amounts are shown
-          <select value={m.amountMode} onChange={(e) => set('amountMode', e.target.value)}>
-            <option value="signed">One amount column (minus = money out)</option>
-            <option value="type">Amount column + a Debit/Credit column</option>
-            <option value="split">Separate money-out and money-in columns</option>
-          </select>
-        </label>
-        {m.amountMode !== 'split' && colSelect('amount', 'Amount')}
-        {m.amountMode === 'type' && colSelect('type', 'Debit / Credit column')}
-        {m.amountMode === 'split' && colSelect('debit', 'Money out column')}
-        {m.amountMode === 'split' && colSelect('credit', 'Money in column')}
-        {m.amountMode === 'signed' && (
-          <label className="check">
-            <input type="checkbox" checked={m.flipSign} onChange={(e) => set('flipSign', e.target.checked)} />
-            Purchases show as positive numbers (common for credit cards)
-          </label>
-        )}
-        {colSelect('payee', 'Short name / label', true)}
-        {colSelect('category', 'Category', true)}
-        {colSelect('checkNumber', 'Check number', true)}
-        {colSelect('note', 'Note / memo', true)}
-        {colSelect('account', 'Account name (files with several accounts)', true)}
-        {!source.pdf && colSelect('balance', 'Balance (for net worth)', true)}
-      </div>
+      </details>
 
-      <h3>Preview</h3>
+      <h3>How it will import</h3>
       {preview.length ? (
         <div className="table-scroll">
           <table className="grid compact">
@@ -519,7 +483,7 @@ function MappingStep({ source, busy, accounts, accountId, setAccountId, onChange
             <tbody>
               {preview.map((r) => (
                 <tr key={r.line}>
-                  <td>{formatDate(r.date)}</td><td className="wrap">{r.description}</td>
+                  <td className="nowrap">{formatDate(r.date)}</td><td className="wrap">{r.description}</td>
                   {multi && <td>{r.accountName}</td>}
                   {m.payee >= 0 && <td>{r.payee}</td>}{m.category >= 0 && <td>{r.categoryName}</td>}
                   <td className="num"><Amount value={r.amount} /></td>

@@ -86,7 +86,7 @@ const scenarios = {
       beforeContinue: async (p) => shot(p, `${S}-1-mapping`),
       beforeImport: async (p) => shot(p, `${S}-2-review`),
     });
-    const accountsPart = r.mappingInfo?.match(/Accounts in this file[\s\S]*?(?=Column names)/)?.[0].replace(/\s+/g, ' ');
+    const accountsPart = r.mappingInfo?.match(/Accounts in this file[\s\S]*?(?=Your file's columns)/)?.[0].replace(/\s+/g, ' ');
     note(S, 'info', `accounts matched: ${accountsPart || '(none shown)'}`);
     note(S, 'info', `→ ${r.error || r.summary} | ${r.result || ''}`);
     if (!accountsPart) note(S, 'bug', 'the Account column was not recognised');
@@ -460,6 +460,67 @@ const scenarios = {
     await phone.page.locator('.empty, .dup-list').first().waitFor();
     const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (overflow > 2) note(S, 'bug', `duplicates page is ${overflow}px wider than the phone`);
+    for (const pg of [page, phone.page]) if (pg.errors.length) note(S, 'bug', `browser errors: ${pg.errors.join(' | ')}`);
+    await phone.browser.close();
+    await browser.close();
+  },
+
+  /** A bank with separate debit and credit columns; matching columns by menu, drag and tap. */
+  async splitbank() {
+    const S = 'splitbank';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    const card = (name) => page.locator('.column-card').filter({ has: page.locator('.column-name', { hasText: new RegExp(`^${name}$`) }) });
+    const roleOf = (name) => card(name).getByLabel(`Use "${name}" as`).inputValue();
+    const r = await importFile(page, {
+      newAccount: { name: 'Family Checking', type: 'checking' }, file: fixture('split-debit-credit.csv'),
+      beforeContinue: async (p) => {
+        await shot(p, `${S}-1-columns`);
+        const guessed = {};
+        for (const n of ['Date', 'Description', 'Memo', 'Amount Debit', 'Amount Credit', 'Balance', 'Check Number', 'Transaction Number']) guessed[n] = await roleOf(n);
+        note(S, 'info', `guessed: ${JSON.stringify(guessed)}`);
+        if (guessed['Amount Debit'] !== 'debit' || guessed['Amount Credit'] !== 'credit') note(S, 'bug', 'debit and credit columns should be guessed');
+        const cont = p.getByRole('button', { name: 'Continue' });
+
+        // Menu: un-match the money-out column; importing is blocked and the bar says what's missing.
+        await card('Amount Debit').getByLabel('Use "Amount Debit" as').selectOption('');
+        const warn = await p.locator('.role-warn').innerText().catch(() => '');
+        if (!/money going out won't be imported/.test(warn)) note(S, 'bug', 'should warn that money out would be left out');
+        // Drag: the "Money out" label onto its column.
+        // Moved like a person would (Playwright's dragTo doesn't start HTML drag and drop reliably).
+        const from = await p.locator('.role-chip', { hasText: 'Money out' }).boundingBox();
+        const to = await card('Amount Debit').boundingBox();
+        await p.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+        await p.mouse.down();
+        await p.mouse.move(from.x + 20, from.y + 20, { steps: 5 });
+        await p.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+        await p.mouse.up();
+        if (await roleOf('Amount Debit') !== 'debit') note(S, 'bug', 'dragging "Money out" onto a column should match it');
+        // Tap, then tap: "Money in" onto its column, after un-matching it.
+        await card('Amount Credit').getByLabel('Use "Amount Credit" as').selectOption('');
+        await p.locator('.role-chip', { hasText: 'Money in' }).click();
+        await card('Amount Credit').getByRole('button', { name: 'Use as Money in' }).click();
+        if (await roleOf('Amount Credit') !== 'credit') note(S, 'bug', 'tapping a label then a column should match it');
+        if (await cont.isDisabled()) note(S, 'bug', 'Continue should be ready again');
+        const preview = await p.locator('table.grid').first().locator('td.num').allInnerTexts();
+        note(S, 'info', `preview amounts: ${preview.join(' ')}`);
+        if (!preview.some((t) => /[−-]\$42\.17/.test(t)) || !preview.some((t) => /\$1,250\.00/.test(t))) note(S, 'bug', 'preview should show money out as minus and in as plus');
+      },
+    });
+    note(S, 'info', `import → ${r.error || r.summary} | ${r.result}`);
+    if (!/Imported 6 transactions/.test(r.result || '')) note(S, 'bug', 'all 6 transactions should import');
+    const offer = await page.locator('.add-networth').innerText().catch(() => '');
+    if (!/3,512\.40/.test(offer)) note(S, 'bug', `ending balance $3,512.40 should be offered for net worth: ${offer.replace(/\s+/g, ' ')}`);
+
+    // Phone: the column cards fit the screen.
+    const phone = await openApp({ phone: true });
+    await go(phone.page, 'import');
+    await phone.page.getByLabel('Account', { exact: true }).selectOption({ label: 'Family Checking' });
+    await phone.page.locator('input[type=file]').setInputFiles(fixture('split-debit-credit.csv'));
+    await phone.page.locator('.column-card').first().waitFor();
+    await shot(phone.page, `${S}-2-phone`);
+    const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 2) note(S, 'bug', `column screen is ${overflow}px wider than the phone`);
     for (const pg of [page, phone.page]) if (pg.errors.length) note(S, 'bug', `browser errors: ${pg.errors.join(' | ')}`);
     await phone.browser.close();
     await browser.close();

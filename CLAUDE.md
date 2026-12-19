@@ -54,7 +54,9 @@ monthly SUMIFS grid, and a grouped monthly budget.
 ## Importing statements (src/lib/importers)
 
 `readFile.js` (CSV via papaparse, XLSX via read-excel-file, OFX/QFX/QBO) → `detect.js` (find header row,
-guess column mapping: signed amount / amount + Debit-Credit column / split debit & credit) → user confirms
+guess column mapping: signed amount / amount + Debit-Credit column / split debit & credit) → user confirms on
+`ColumnMapper.jsx` (one card per file column with sample values and a role; roles set by menu, drag, or tap-then-tap;
+rules in `importers/mapping.js`, the amount mode follows from the roles chosen)
 → `normalize.js` (`applyMapping`) → `fingerprint.js` → review screen → insert with
 `upsert(..., { ignoreDuplicates: true })`. `merchant.js` turns descriptions into merchant keys for rules.
 PDF statements: `pdf.js` (pdfjs-dist, loaded only for PDFs) extracts lines, `pdfText.js` parses them into a
