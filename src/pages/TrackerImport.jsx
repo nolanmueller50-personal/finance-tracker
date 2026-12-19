@@ -4,7 +4,7 @@ import { readStatementFile } from '../lib/importers/readFile.js';
 import { analyzeWorkbook, checkAgainstSheet, guessBudgetCategory, guessTrackerType } from '../lib/importers/tracker.js';
 import { getTrackerFile, sendToImport, setTrackerFile, tracker } from '../lib/importers/handoff.js';
 import { balanceForAccount } from '../lib/balances.js';
-import { ACCOUNT_TYPES, netWorth } from '../lib/finance.js';
+import { ACCOUNT_TYPES, findCategory, netWorth } from '../lib/finance.js';
 import { formatDate, todayISO } from '../lib/dates.js';
 import { money, money0 } from '../lib/money.js';
 import { check, inChunks, supabase } from '../lib/supabase.js';
@@ -12,34 +12,45 @@ import { CategorySelect, Notice } from '../components/ui.jsx';
 
 const TEXT_FIELD_LABEL = { income_note: 'Income note', notes: 'Notes', goals: 'Goals' };
 
-/** The account a balance row most likely is, among the ones you have: same name (open or closed), else the only open one of its type. */
-function defaultTarget(name, type, accounts, taken) {
-  const same = accounts.find((a) => !taken.has(a.id) && a.name.toLowerCase() === name.toLowerCase());
-  if (same) return same.id;
-  const open = accounts.filter((a) => !a.archived && !taken.has(a.id));
-  const ofType = open.filter((a) => a.type === type);
-  return ofType.length === 1 && ['checking', 'savings', 'credit_card'].includes(type) ? ofType[0].id : 'new';
+/**
+ * The account each balance row most likely is, among the ones you have: first every row
+ * with the same name (open or closed), then an open row may take the only open account
+ * of its type. Sets row.to (an account id or 'new').
+ */
+function assignTargets(rows, accounts) {
+  const taken = new Set();
+  for (const r of rows) {
+    r.to = 'new';
+    if (!r.asAccount) continue;
+    const same = accounts.find((a) => !taken.has(a.id) && a.name.toLowerCase() === r.name.toLowerCase());
+    if (same) { r.to = same.id; taken.add(same.id); }
+  }
+  for (const r of rows) {
+    if (!r.asAccount || r.archived || r.to !== 'new' || !['checking', 'savings', 'credit_card'].includes(r.type)) continue;
+    const ofType = accounts.filter((a) => !a.archived && !taken.has(a.id) && a.type === r.type);
+    if (ofType.length === 1) { r.to = ofType[0].id; taken.add(ofType[0].id); }
+  }
 }
 
 /** Build the editable choices from what was found in the workbook. */
 function initialChoices(found, accounts, budgetItems, categories) {
-  const taken = new Set();
   const history = found.history;
   const rows = history ? [...history.rows, ...history.earlier]
     .filter((r) => r.kind !== 'text')
     .map((r, i) => {
       const asAccount = r.kind === 'account';
       const name = r.name || r.label;
-      const type = r.type || guessTrackerType(r.label);
-      const to = asAccount ? defaultTarget(name, type, accounts, taken) : 'new';
-      if (to !== 'new') taken.add(to);
-      return { key: i, label: r.label, name, type, to, include: asAccount && r.include, kind: r.kind, archived: Boolean(r.archived), fromTotal: r.fromTotal, children: r.children, values: r.values };
+      const listed = found.accountList?.get(name.toLowerCase()); // the workbook's own accounts sheet, if it has one
+      const type = listed?.type || r.type || guessTrackerType(r.label);
+      const archived = listed ? listed.archived : Boolean(r.archived);
+      return { key: i, label: r.label, name, type, asAccount, include: asAccount && r.include, kind: r.kind, archived, fromTotal: r.fromTotal, children: r.children, values: r.values };
     }) : [];
+  assignTargets(rows, accounts);
   const texts = history ? history.rows.filter((r) => r.kind === 'text' && r.field).map((r, i) => ({ key: i, label: r.label, field: r.field, include: true, texts: r.texts })) : [];
   const existing = new Set(budgetItems.map((b) => b.name.trim().toLowerCase()));
   const lines = (found.budget?.lines || []).map((l, i) => ({
     ...l, key: i, include: !existing.has(l.name.toLowerCase()), already: existing.has(l.name.toLowerCase()),
-    category_id: guessBudgetCategory(l.name, l.group, categories)?.id || null,
+    category_id: (l.category && findCategory(l.category, categories))?.id || guessBudgetCategory(l.name, l.group, categories)?.id || null,
   }));
   return { rows, texts, lines, goal: history?.goal ?? null, useGoal: Boolean(history?.goal) };
 }

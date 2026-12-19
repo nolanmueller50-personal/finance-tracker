@@ -408,3 +408,11 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
   .tracker-rows .match-controls { flex: 1 1 100%; }
   .balance-controls input { flex: 1 1 8rem; width: auto; }
 }
+
+/* Download your data (Settings) */
+.export-card .export-last { margin-left: 0.75rem; }
+.export-card details { margin-top: 0.75rem; }
+.export-card details ol { padding-left: 1.25rem; margin: 0.5rem 0; }
+@media (max-width: 600px) {
+  .export-card .export-last { display: block; margin: 0.5rem 0 0; }
+}

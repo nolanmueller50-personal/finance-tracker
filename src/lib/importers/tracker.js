@@ -10,7 +10,7 @@ import { parseDate } from '../dates.js';
 import { parseAmount, round2 } from '../money.js';
 import { findHeaderRow, guessMapping } from './detect.js';
 import { applyMapping } from './normalize.js';
-import { findCategory, guessAccountType } from '../finance.js';
+import { ACCOUNT_TYPES, findCategory, guessAccountType } from '../finance.js';
 
 const str = (v) => (v === null || v === undefined || v instanceof Date ? '' : String(v).trim());
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && /\d/.test(v) && !/%/.test(v) ? parseAmount(v) : null);
@@ -49,6 +49,8 @@ export function guessTrackerType(label, parentLabel = '') {
   if (/invest|retire|brokerage|stock/.test(p)) return 'investment';
   if (/saving/.test(p)) return 'savings';
   if (/debt/.test(p)) return 'other_debt';
+  if (/mortgage/.test(p)) return 'mortgage';
+  if (/property|home|house|land|real estate/.test(p)) return 'property';
   return guess;
 }
 
@@ -82,7 +84,7 @@ function readGrid(rows) {
     const body = rows.slice(h + 1).map((r) => ({
       label: str(r[labelCol]).replace(/\s+/g, ' '),
       values: dateCols.map(({ c }) => num(r[c])),
-      texts: dateCols.map(({ c }) => (num(r[c]) === null ? str(r[c]) : '')),
+      texts: dateCols.map(({ c }) => (typeof r[c] === 'string' || num(r[c]) === null ? str(r[c]) : '')),
     })).filter((r) => r.label && (r.values.some((v) => v !== null) || r.texts.some(Boolean)));
     const numeric = body.filter((r) => r.values.some((v) => v !== null)).length;
     if (numeric >= 2 && (!best || numeric * dateCols.length > best.score)) {
@@ -125,8 +127,8 @@ export function classifyHistory(grid) {
   let group = []; // account rows since the last total
   for (const r of grid.rows) {
     const hasNumbers = r.values.some((v) => v !== null);
-    if (!hasNumbers) {
-      const field = textField(r.label);
+    const field = textField(r.label);
+    if (!hasNumbers || (field && r.texts.some(Boolean))) {
       out.push({ ...r, kind: 'text', field, include: Boolean(field), reason: field ? '' : 'text' });
       continue;
     }
@@ -197,6 +199,11 @@ export function readBudget(rows) {
     if (filled.filter((r) => num(r[c]) !== null).length >= filled.length * 0.5) amountCol = c;
   }
   if (amountCol < 0) return null;
+  // An optional "Category" column (this app's own export has one).
+  let categoryCol = -1;
+  for (let c = 0; c < width && categoryCol < 0; c++) {
+    if (c !== labelCol && c !== amountCol && filled.slice(0, 3).some((r) => /^category$/i.test(str(r[c])))) categoryCol = c;
+  }
 
   const lines = [];
   let heading = '';
@@ -222,7 +229,7 @@ export function readBudget(rows) {
       }
       continue;
     }
-    pending.push({ name: label, amount: round2(Math.abs(amount)) });
+    pending.push({ name: label, amount: round2(Math.abs(amount)), ...(categoryCol >= 0 && str(r[categoryCol]) ? { category: str(r[categoryCol]) } : {}) });
   }
   for (const p of pending) lines.push({ ...p, group: heading || 'Budget' });
   return lines.length >= 2 ? { lines } : null;
@@ -272,13 +279,50 @@ function findTransactions(sheets) {
 }
 
 /**
+ * A list of accounts with their type (and maybe "Closed"), like the Accounts sheet this
+ * app exports. Returns Map(lower-case name -> { type, archived }) or null.
+ */
+export function readAccountList(rows) {
+  for (let h = 0; h < Math.min(rows.length, 3); h++) {
+    const head = (rows[h] || []).map((v) => str(v).toLowerCase());
+    const nameCol = head.findIndex((v) => /^accounts?( name)?$/.test(v));
+    const typeCol = head.findIndex((v) => /^(account )?type$/.test(v));
+    if (nameCol < 0 || typeCol < 0 || head.some((v) => /date|amount|description/.test(v))) continue; // not a transaction list
+    const statusCol = head.findIndex((v) => /^status$|^closed\??$/.test(v));
+    const list = new Map();
+    let known = 0;
+    for (const r of rows.slice(h + 1)) {
+      const name = str(r[nameCol]);
+      if (!name) continue;
+      const t = str(r[typeCol]).toLowerCase();
+      const type = ACCOUNT_TYPES.find((x) => x.value === t || x.label.toLowerCase() === t);
+      if (type) known++;
+      const status = statusCol >= 0 ? str(r[statusCol]).toLowerCase() : '';
+      list.set(name.toLowerCase(), { type: type ? type.value : guessTrackerType(t || name), archived: /^(closed|yes|true|x)$/.test(status) });
+    }
+    if (known && known >= list.size / 2) return list;
+  }
+  return null;
+}
+
+/**
  * Look through a workbook ([{ name, rows }]) for the parts of a tracker.
  * Returns { transactions, history, budget } (each null when not found):
  *   transactions: { sheetIndex, sheetName, count }
  *   history: { sheetName, dates, rows, earlier, goal } (see classifyHistory), only dates up to today
- *   budget: { sheetName, lines }
+ *   budget: { sheetName, lines } (a line may name its category)
+ *   accountList: Map(lower-case name -> { type, archived }) from an accounts sheet, if any
  */
-export function analyzeWorkbook(sheets, today) {
+export function analyzeWorkbook(allSheets, today) {
+  let accountList = null;
+  // An accounts sheet only says what each account is; keep it out of the other searches.
+  const sheets = allSheets.map((s) => {
+    if (accountList) return s;
+    const list = readAccountList(s.rows);
+    if (!list) return s;
+    accountList = list;
+    return { ...s, rows: [] };
+  });
   const transactions = findTransactions(sheets);
   const rest = sheets.filter((_, i) => i !== transactions?.sheetIndex);
 
@@ -310,7 +354,7 @@ export function analyzeWorkbook(sheets, today) {
     const found = readBudget(s.rows);
     if (found) { budget = { sheetName: s.name, ...found }; break; }
   }
-  return { transactions, history, budget };
+  return { transactions, history, budget, accountList };
 }
 
 /**

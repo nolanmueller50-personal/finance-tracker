@@ -4,8 +4,8 @@ import { ACCOUNT_TYPES, CATEGORY_KINDS, accountGroup } from '../lib/finance.js';
 import { matchRule } from '../lib/rules.js';
 import { starterMatch } from '../lib/starterRules.js';
 import { money, parseAmount } from '../lib/money.js';
-import { todayISO } from '../lib/dates.js';
-import { loadSnapshots } from '../lib/queries.js';
+import { formatDate, todayISO } from '../lib/dates.js';
+import { loadSnapshots, loadTransactions } from '../lib/queries.js';
 import { check, fetchAll, supabase } from '../lib/supabase.js';
 import { CategorySelect, Modal, Notice } from '../components/ui.jsx';
 import { InstallApp } from '../components/InstallApp.jsx';
@@ -98,6 +98,8 @@ export function Settings() {
           onDone={async (text) => { setClosing(null); await reload(); setNotice({ kind: 'success', text }); }} />
       )}
 
+      <ExportData />
+
       <section className="card">
         <h2>Phone app</h2>
         <p className="small">Put the tracker on your home screen and it opens full screen, like an app. Nothing to download from an app store.</p>
@@ -115,6 +117,54 @@ export function Settings() {
         <button onClick={() => supabase.auth.signOut()}>Sign out</button>
       </section>
     </>
+  );
+}
+
+/** Download everything as an Excel workbook laid out like the original tracker (opens in Google Sheets too). */
+function ExportData() {
+  const { accounts, categories, budgetItems, settings } = useData();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [last, setLast] = useState(() => localStorage.getItem('lastExport') || '');
+
+  async function download() {
+    setBusy(true);
+    setError('');
+    try {
+      const [snapshots, transactions, { downloadWorkbook }] = await Promise.all([
+        loadSnapshots(), loadTransactions(), import('../lib/exportWorkbook.js'),
+      ]);
+      const today = todayISO();
+      await downloadWorkbook({ accounts, categories, budgetItems, settings, snapshots, transactions }, `Finance tracker ${today}.xlsx`);
+      localStorage.setItem('lastExport', today);
+      setLast(today);
+    } catch (e) {
+      setError(`Couldn't make the file: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card export-card">
+      <h2>Download your data</h2>
+      <p className="small">
+        One Excel file laid out like the original tracker: <strong>General tracking</strong> (balances by date with totals and net worth),
+        {' '}<strong>Transaction tracking</strong> (every transaction plus the month-by-category grid), <strong>Budget</strong> and <strong>Accounts</strong>.
+        Totals are formulas, so the file keeps working if you add to it.
+      </p>
+      <button className="primary" onClick={download} disabled={busy}>{busy ? 'Making the file…' : 'Download as Excel (.xlsx)'}</button>
+      {last && <span className="muted small export-last">Last downloaded {formatDate(last)}</span>}
+      <Notice kind="error">{error}</Notice>
+      <details className="small">
+        <summary>Open it in Google Sheets</summary>
+        <ol>
+          <li>Go to <a href="https://drive.google.com" target="_blank" rel="noreferrer">drive.google.com</a> and click <strong>New → File upload</strong>, then pick the downloaded file.</li>
+          <li>Open it and choose <strong>File → Save as Google Sheets</strong>.</li>
+        </ol>
+        <p>Or in a Google Sheet: <strong>File → Import → Upload</strong>. Either way, the file can also be imported back here later (Import → Import a spreadsheet tracker), for example to move to a new login.</p>
+      </details>
+    </section>
   );
 }
 

@@ -72,6 +72,12 @@ transactions go first through the Import page (`handoff.js` passes the File in m
 rules), then balances, notes, retirement goal and budget are saved, with Undo. The result is checked against the sheet's
 net worth rows. Fixture: `node e2e/make-tracker-fixture.mjs`.
 
+Export (Settings → "Download your data", `src/lib/exportWorkbook.js`): `buildWorkbook` lays the data out like the original
+workbook (General tracking newest first with "Total …" rows, Transaction tracking with a SUMIFS month grid, Budget with a
+Category column, Accounts with type and Open/Closed). Totals are formulas; `addCachedValues` writes each formula's value into
+the .xlsx (fflate) so it shows and imports before recalculation. The file must import back unchanged through the tracker import
+(`export.test.js` and the `export` scenario check this), so keep `tracker.js` able to read whatever the export writes.
+
 ## Getting started & helpers
 
 Dashboard shows `SetupChecklist` until accounts, an import, zero uncategorized, a budget and a balance update exist.

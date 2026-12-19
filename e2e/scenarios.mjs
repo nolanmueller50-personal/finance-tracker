@@ -1,6 +1,7 @@
 // Browser scenarios: each one plays a different kind of user from an empty account.
 //   E2E_EMAIL=... E2E_PASSWORD=... node e2e/scenarios.mjs [scenario names...]
-import { closeAll, fixture, go, importFile, log, note, openApp, resetTestUser, shot } from './lib.mjs';
+import path from 'node:path';
+import { SHOTS, closeAll, fixture, go, importFile, log, note, openApp, resetTestUser, shot } from './lib.mjs';
 
 const scenarios = {
   /** Never tracked before: adds a checking account and a credit card from two different banks. */
@@ -333,6 +334,72 @@ const scenarios = {
     await go(page, 'networth');
     const after = (await page.locator('.tiles').innerText()).replace(/\s+/g, ' ');
     if (!/\$24,100 as of Nov 30, 2026/.test(after)) note(S, 'bug', `undoing the second run changed net worth: ${after}`);
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+  },
+
+  /** Download everything as Excel, then bring that file into an empty login: nothing should be lost. */
+  async export() {
+    const S = 'export';
+    await scenarios.tracker(); // a login with history, a closed account, transactions and a budget
+    let { browser, page } = await openApp();
+    const notice = (text) => page.locator('.notice').filter({ hasText: text });
+    const state = async () => {
+      await go(page, 'networth');
+      const tiles = (await page.locator('.tiles').innerText()).replace(/\s+/g, ' ');
+      await go(page, 'settings');
+      const accts = await page.locator('.settings-list').first().locator('li').evaluateAll((lis) => lis.map((li) =>
+        `${li.querySelector('input').value}:${li.querySelector('select').value}${li.classList.contains('dim') ? ':closed' : ''}`).sort());
+      const goal = await page.getByLabel('Retirement goal').inputValue();
+      await go(page, 'budget');
+      const budget = await page.locator('.budget-items li').count();
+      await go(page, 'transactions?month=all');
+      await page.getByText(/\d+ transactions? · in/).waitFor();
+      const txs = (await page.getByText(/\d+ transactions? · in/).innerText()).replace(/\s+/g, ' ');
+      return { tiles, accts, goal, budget, txs };
+    };
+    const before = await state();
+    note(S, 'info', `before: ${JSON.stringify(before)}`);
+
+    await go(page, 'settings');
+    await shot(page, `${S}-1-settings`);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Download as Excel/ }).click()]);
+    const file = path.join(SHOTS, download.suggestedFilename());
+    await download.saveAs(file);
+    note(S, 'info', `downloaded ${download.suggestedFilename()}`);
+    await page.getByText(/Last downloaded/).waitFor();
+    if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
+    await browser.close();
+
+    // A brand-new login imports the downloaded file as a tracker.
+    await resetTestUser();
+    ({ browser, page } = await openApp());
+    await go(page, 'import');
+    await page.locator('input[type=file]').setInputFiles(file);
+    await page.getByRole('button', { name: /Import all of it/ }).click();
+    await page.getByRole('heading', { name: /Found in/ }).waitFor();
+    note(S, 'info', `found: ${(await page.locator('.found-list').innerText()).replace(/\s+/g, ' ')}`);
+    await page.getByRole('button', { name: /Import the \d+ transactions/ }).click();
+    await page.getByRole('heading', { name: '2. Check the columns' }).waitFor();
+    await shot(page, `${S}-2-columns`);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('heading', { name: '3. Review and import' }).waitFor();
+    await page.getByRole('button', { name: /^Import \d+ transaction/ }).click();
+    await page.locator('.notice').filter({ hasText: 'Imported' }).waitFor();
+    await page.getByRole('link', { name: /Next: your net worth history and budget/ }).click();
+    await page.getByText('✓ Transactions imported').waitFor();
+    const check = await page.locator('.check-ok, .check-warn').allInnerTexts();
+    note(S, 'info', `net worth check: ${check.join(' | ')}`);
+    if (!check.length || !check.every((t) => /^✓/.test(t.trim()))) note(S, 'bug', 'net worth rows should all match');
+    await shot(page, `${S}-3-tracker`);
+    await page.getByRole('button', { name: 'Import', exact: true }).click();
+    await notice('balance update').waitFor();
+
+    const after = await state();
+    note(S, 'info', `after:  ${JSON.stringify(after)}`);
+    for (const k of Object.keys(before)) {
+      if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) note(S, 'bug', `${k} differs after the round trip: ${JSON.stringify(before[k])} vs ${JSON.stringify(after[k])}`);
+    }
     if (page.errors.length) note(S, 'bug', `browser errors: ${page.errors.join(' | ')}`);
     await browser.close();
   },
