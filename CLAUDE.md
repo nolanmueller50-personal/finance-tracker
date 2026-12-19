@@ -90,7 +90,8 @@ the .xlsx (fflate) so it shows and imports before recalculation. The file must i
 
 Dashboard shows `SetupChecklist` until accounts, an import, zero uncategorized, a budget and a balance update exist.
 `#categorize` (hidden page) groups uncategorized transactions by store (`groupByStore` in `rules.js`). Budget's
-"Fill from my spending" uses `suggestBudget` in `finance.js`. The menu badge reads `uncategorized` from DataContext
+"Fill from my spending" uses `suggestBudget` in `finance.js`; "Compare with what you actually spent" (3/6/12 months, remembered in
+localStorage `budgetAverage`) shows each line's category average from `averageSummary` over whole months, with a "Use" button. The menu badge reads `uncategorized` from DataContext
 (call `refreshUncategorized()` after changing categories). Installable as a home-screen app: `public/manifest.webmanifest`,
 `src/lib/install.js` (no service worker on purpose, so deploys are never cached stale).
 

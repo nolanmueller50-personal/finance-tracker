@@ -478,3 +478,10 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
   .column-cards { grid-template-columns: 1fr 1fr; }
   .role-chip-col { max-width: 7rem; }
 }
+
+/* Budget: compare with actual spending */
+.average-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 1rem 0 0.25rem; }
+.group-total { white-space: nowrap; }
+.budget-items .b-avg { grid-column: 1 / -1; margin: -0.1rem 0 0.35rem; color: var(--text-secondary); }
+.budget-items .b-avg strong { color: var(--text-primary); }
+.b-over { color: var(--critical-ink); font-weight: 600; }

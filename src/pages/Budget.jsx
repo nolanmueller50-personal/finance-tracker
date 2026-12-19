@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useData } from '../data/DataContext.jsx';
 import { addMonths, monthEndExclusive, monthKey, monthLabel, todayISO } from '../lib/dates.js';
-import { monthlySummary, suggestBudget } from '../lib/finance.js';
-import { money, parseAmount, round2 } from '../lib/money.js';
+import { averageSummary, monthlySummary, suggestBudget } from '../lib/finance.js';
+import { money, money0, parseAmount, round2 } from '../lib/money.js';
 import { loadTransactions, transactionDateRange } from '../lib/queries.js';
 import { check, supabase } from '../lib/supabase.js';
 import { CategorySelect, Empty, Modal, Notice } from '../components/ui.jsx';
@@ -13,6 +13,23 @@ export function Budget() {
   const [error, setError] = useState('');
   const [filling, setFilling] = useState(false);
   const [done, setDone] = useState('');
+  // "Compare with what you actually spent": 0 = off, else months to average over (remembered).
+  const [avgPeriod, setAvgPeriod] = useState(() => Number(localStorage.getItem('budgetAverage')) || 0);
+  const [history, setHistory] = useState(null);
+  useEffect(() => {
+    if (!avgPeriod || history) return;
+    loadMonthlyHistory(categoriesById).then(setHistory).catch((e) => setError(e.message));
+  }, [avgPeriod, history, categoriesById]);
+  const chooseAverage = (n) => { setAvgPeriod(n); localStorage.setItem('budgetAverage', String(n)); };
+  const avgMonths = useMemo(() => monthsFor(history, avgPeriod), [history, avgPeriod]);
+  const avg = useMemo(() => (avgPeriod && history && !history.empty ? averageSummary(history.summary, avgMonths) : null), [avgPeriod, history, avgMonths]);
+  const linesPerCategory = useMemo(() => {
+    const n = new Map();
+    for (const it of budgetItems) if (it.category_id) n.set(it.category_id, (n.get(it.category_id) || 0) + 1);
+    return n;
+  }, [budgetItems]);
+  /** Average a group actually came to: each linked category counted once. */
+  const groupAverage = (items) => round2([...new Set(items.map((it) => it.category_id).filter(Boolean))].reduce((t, id) => t + (avg.byCategory.get(id) || 0), 0));
 
   const groups = useMemo(() => {
     const map = new Map();
@@ -56,11 +73,28 @@ export function Budget() {
       <Notice kind="success" onClose={() => setDone('')}>{done}</Notice>
 
       <section className="tiles">
-        <div className="tile"><div className="tile-label">Planned income</div><div className="tile-value">{money(income)}</div></div>
-        <div className="tile"><div className="tile-label">Planned spending</div><div className="tile-value">{money(expense)}</div></div>
-        <div className="tile"><div className="tile-label">Planned investing</div><div className="tile-value">{money(savings)}</div></div>
-        <div className="tile"><div className="tile-label">Left over</div><div className={`tile-value ${income - expense - savings < 0 ? 'negative' : ''}`}>{money(income - expense - savings)}</div></div>
+        <div className="tile"><div className="tile-label">Planned income</div><div className="tile-value">{money(income)}</div>{avg && <div className="tile-sub">Averaged {money(avg.income)}</div>}</div>
+        <div className="tile"><div className="tile-label">Planned spending</div><div className="tile-value">{money(expense)}</div>{avg && <div className="tile-sub">Averaged {money(avg.expense)}</div>}</div>
+        <div className="tile"><div className="tile-label">Planned investing</div><div className="tile-value">{money(savings)}</div>{avg && <div className="tile-sub">Averaged {money(avg.savings)}</div>}</div>
+        <div className="tile"><div className="tile-label">Left over</div><div className={`tile-value ${income - expense - savings < 0 ? 'negative' : ''}`}>{money(income - expense - savings)}</div>{avg && <div className="tile-sub">Averaged {money(avg.afterSavings)}</div>}</div>
       </section>
+
+      <div className="average-bar">
+        <span className="small">Compare with what you actually spent:</span>
+        <div className="segmented" role="group" aria-label="Show average spending">
+          {[[0, 'Off'], [3, '3 months'], [6, '6 months'], [12, '12 months']].map(([n, text]) => (
+            <button key={n} type="button" aria-pressed={avgPeriod === n} className={avgPeriod === n ? 'on' : ''} onClick={() => chooseAverage(n)}>{text}</button>
+          ))}
+        </div>
+        {avgPeriod > 0 && (
+          <span className="muted small">
+            {!history ? 'Loading…' : history.empty ? 'No transactions yet: import a statement first.' : <>
+              Monthly average over {periodLabel(avgMonths)}
+              {!history.complete.length ? ' (this month so far; no full month yet)' : avgMonths.length < avgPeriod ? ` (only ${avgMonths.length} full month${avgMonths.length === 1 ? '' : 's'} of data)` : ''}.
+            </>}
+          </span>
+        )}
+      </div>
 
       <p className="muted small">
         Link each line to a category and the Dashboard compares what you actually spent against it.
@@ -79,7 +113,10 @@ export function Budget() {
           <section className="card" key={group}>
             <div className="card-head">
               <GroupName value={group} onSave={(to) => renameGroup(group, to)} />
-              <strong>{money(items.reduce((s, it) => s + Number(it.amount), 0))}</strong>
+              <span className="group-total">
+                {avg && <span className="muted small">averaged {money(groupAverage(items))} · </span>}
+                <strong>{money(items.reduce((s, it) => s + Number(it.amount), 0))}</strong>
+              </span>
             </div>
             <ul className="budget-items">
               {items.map((it) => (
@@ -90,6 +127,8 @@ export function Budget() {
                   <TextField className="b-amount num" value={String(Number(it.amount))} inputMode="decimal" aria-label="Monthly amount"
                     onSave={(v) => update(it.id, { amount: parseAmount(v) ?? 0 })} />
                   <button className="icon-btn" aria-label={`Delete ${it.name || 'line'}`} onClick={() => remove(it.id)}>✕</button>
+                  {avg && <LineAverage item={it} kind={kindOf(it)} average={it.category_id ? avg.byCategory.get(it.category_id) || 0 : null}
+                    shared={linesPerCategory.get(it.category_id) || 0} onUse={(amount) => update(it.id, { amount })} />}
                 </li>
               ))}
             </ul>
@@ -107,6 +146,27 @@ export function Budget() {
   );
 }
 
+/**
+ * Up to 12 whole months of totals per category: { summary, complete: [month keys, newest
+ * first, before this month], current } or { empty: true } when there are no transactions.
+ */
+async function loadMonthlyHistory(categoriesById) {
+  const range = await transactionDateRange();
+  if (!range.first) return { empty: true };
+  const current = monthKey(todayISO());
+  const first = monthKey(range.first);
+  const from = addMonths(current, -12);
+  const txns = await loadTransactions({ from: `${from < first ? first : from}-01`, to: monthEndExclusive(current) });
+  const complete = [];
+  for (let k = addMonths(current, -1); k >= first && complete.length < 12; k = addMonths(k, -1)) complete.push(k);
+  return { summary: monthlySummary(txns, categoriesById), complete, current };
+}
+
+/** The months to average over: whole months only, or this month so far when there's none yet. */
+const monthsFor = (data, period) => (data && !data.empty ? (data.complete.length ? data.complete.slice(0, period) : [data.current]) : []);
+
+const periodLabel = (months) => (months.length > 1 ? `${monthLabel(months.at(-1), true)} – ${monthLabel(months[0], true)}` : months[0] ? monthLabel(months[0]) : '');
+
 const GROUP_FOR_KIND = { income: 'Income', expense: 'Spending', savings: 'Investing & savings' };
 const FILL_PERIODS = [3, 6, 12];
 
@@ -119,21 +179,10 @@ function FillFromSpending({ categories, categoriesById, budgetItems, userId, onC
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    (async () => {
-      const range = await transactionDateRange();
-      if (!range.first) { setData({ empty: true }); return; }
-      const current = monthKey(todayISO());
-      const first = monthKey(range.first);
-      const from = addMonths(current, -12);
-      const txns = await loadTransactions({ from: `${from < first ? first : from}-01`, to: monthEndExclusive(current) });
-      const complete = [];
-      for (let k = addMonths(current, -1); k >= first && complete.length < 12; k = addMonths(k, -1)) complete.push(k);
-      setData({ summary: monthlySummary(txns, categoriesById), complete, current });
-    })().catch((e) => setError(e.message));
+    loadMonthlyHistory(categoriesById).then(setData).catch((e) => setError(e.message));
   }, [categoriesById]);
 
-  // Whole months only; if there's less than one, use this month so far.
-  const months = useMemo(() => (data && !data.empty ? (data.complete.length ? data.complete.slice(0, period) : [data.current]) : []), [data, period]);
+  const months = useMemo(() => monthsFor(data, period), [data, period]);
   const suggestions = useMemo(() => (data && !data.empty ? suggestBudget(data.summary, months, categories, budgetItems) : []),
     [data, months, categories, budgetItems]);
   useEffect(() => {
@@ -157,7 +206,7 @@ function FillFromSpending({ categories, categoriesById, budgetItems, userId, onC
   }
 
   const set = (id, changes) => setRows(rows.map((r) => (r.category.id === id ? { ...r, ...changes } : r)));
-  const label = months.length > 1 ? `${monthLabel(months.at(-1), true)} – ${monthLabel(months[0], true)}` : months[0] ? monthLabel(months[0]) : '';
+  const label = periodLabel(months);
 
   return (
     <Modal title="Fill the budget from your spending" onClose={onClose} wide>
@@ -204,6 +253,30 @@ function FillFromSpending({ categories, categoriesById, budgetItems, userId, onC
         </>
       )}
     </Modal>
+  );
+}
+
+/** Under a budget line: what its category actually averaged, how that compares, and a button to use it. */
+function LineAverage({ item, kind, average, shared, onUse }) {
+  if (average === null) return <div className="b-avg muted small">Link a category to see what you actually spend.</div>;
+  const planned = Number(item.amount);
+  const diff = round2(average - planned);
+  const use = Math.round(average);
+  let compare = null;
+  if (Math.abs(diff) >= 1) {
+    if (kind === 'expense') compare = diff > 0 ? <span className="b-over">▲ {money(diff)} more than planned</span> : <span>{money(-diff)} less than planned</span>;
+    else if (kind === 'income') compare = <span>{money(Math.abs(diff))} {diff > 0 ? 'more' : 'less'} than planned</span>;
+    else compare = <span>{money(Math.abs(diff))} {diff > 0 ? 'more' : 'less'} than planned</span>;
+  }
+  return (
+    <div className="b-avg small">
+      <span>Averaged <strong>{money(average)}</strong>/mo</span>
+      {shared > 1 && <span className="muted"> (whole category, on {shared} lines)</span>}
+      {compare && <> · {compare}</>}
+      {use !== Math.round(planned) && (
+        <> · <button className="link" onClick={() => onUse(use)} aria-label={`Set ${item.name || 'this line'} to ${money0(use)}`}>Use {money0(use)}</button></>
+      )}
+    </div>
   );
 }
 

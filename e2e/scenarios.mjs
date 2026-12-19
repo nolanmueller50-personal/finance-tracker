@@ -526,6 +526,54 @@ const scenarios = {
     await browser.close();
   },
 
+  /** Setting budget amounts with the 3/6/12-month average of what was actually spent beside each line. */
+  async budgetavg() {
+    const S = 'budgetavg';
+    await resetTestUser();
+    const { browser, page } = await openApp();
+    await importFile(page, { newAccount: { name: 'Chase Checking', type: 'checking' }, file: fixture('chase-checking.csv') });
+    await go(page, 'budget');
+    await page.getByRole('button', { name: 'Fill from my spending' }).first().click();
+    await page.locator('.fill-list li').first().waitFor();
+    await page.locator('dialog').getByRole('button', { name: /^Add \d+ line/ }).click();
+    await page.locator('.budget-items li').first().waitFor();
+
+    await page.getByRole('group', { name: 'Show average spending' }).getByRole('button', { name: '3 months' }).click();
+    await page.locator('.b-avg').first().waitFor();
+    note(S, 'info', `period: ${(await page.locator('.average-bar').innerText()).replace(/\s+/g, ' ')}`);
+    // Plan too little for one line: the average shows it, and "Use" sets the amount from it.
+    const line = page.locator('.budget-items li').filter({ has: page.locator('.b-avg') }).first();
+    const name = await line.getByLabel('Line name').inputValue();
+    await line.getByLabel('Monthly amount').fill('1');
+    await line.getByLabel('Monthly amount').press('Enter');
+    await line.locator('.b-avg', { hasText: 'more than planned' }).or(line.locator('.b-avg', { hasText: 'less than planned' })).first().waitFor();
+    const text = (await line.locator('.b-avg').innerText()).replace(/\s+/g, ' ');
+    note(S, 'info', `${name}: ${text}`);
+    const use = text.match(/Use \$([\d,]+)/)?.[1];
+    if (!use) note(S, 'bug', 'a line planned too low should offer "Use <average>"');
+    else {
+      await line.getByRole('button', { name: /^Set .* to/ }).click();
+      await page.waitForFunction(([n, v]) => [...document.querySelectorAll('.budget-items li')].some((li) => li.querySelector('[aria-label="Line name"]')?.value === n && li.querySelector('[aria-label="Monthly amount"]')?.value === v), [name, String(Number(use.replace(/,/g, '')))]);
+    }
+    const tiles = (await page.locator('.tiles').innerText()).replace(/\s+/g, ' ');
+    if (!/Averaged/.test(tiles)) note(S, 'bug', 'tiles should show averages');
+    await shot(page, `${S}-1-desktop`);
+    // Remembered after a reload.
+    await go(page, 'budget');
+    await page.locator('.b-avg').first().waitFor();
+    // Fits a phone (a new browser, so the choice is made again).
+    const phone = await openApp({ phone: true });
+    await go(phone.page, 'budget');
+    await phone.page.getByRole('group', { name: 'Show average spending' }).getByRole('button', { name: '6 months' }).click();
+    await phone.page.locator('.b-avg').first().waitFor();
+    await shot(phone.page, `${S}-2-phone`);
+    const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 2) note(S, 'bug', `budget page is ${overflow}px wider than the phone`);
+    for (const pg of [page, phone.page]) if (pg.errors.length) note(S, 'bug', `browser errors: ${pg.errors.join(' | ')}`);
+    await phone.browser.close();
+    await browser.close();
+  },
+
   /** A bank outside the US: semicolons, day-first dates, 1.234,56 amounts, info lines on top. */
   async abroad() {
     const S = 'abroad';
