@@ -605,7 +605,23 @@ const scenarios = {
     await goal.press('Enter');
     await page.locator('.verdict', { hasText: '$300,000' }).waitFor();
     note(S, 'info', `verdict ($300k): ${(await page.locator('.verdict').innerText()).replace(/\s+/g, ' ')}`);
+    for (const l of ['Invested per year now', 'Added to savings per year now']) {
+      note(S, 'info', `${l}: ${await page.getByLabel(l).getAttribute('placeholder')} (${await page.getByLabel(l).locator('xpath=following-sibling::span').innerText()})`);
+    }
+    note(S, 'info', `footnote: ${(await page.locator('.retirement p.muted.small').last().innerText()).replace(/\s+/g, ' ')}`);
     await shot(page, `${S}-2-retirement`);
+    // With nothing added each year, only investments grow: at 65 = investments × 1.07^years + the rest.
+    for (const l of ['Invested per year now', 'Added to savings per year now']) { await page.getByLabel(l).fill('0'); await page.getByLabel(l).press('Enter'); }
+    await page.locator('.retirement p.muted.small', { hasText: 'plus $0 this year' }).first().waitFor();
+    const foot = await page.locator('.retirement p.muted.small').last().innerText();
+    const dollars = (t) => Number(t.replace(/[$,]/g, ''));
+    const inv = dollars(foot.match(/investments \((-?\$[\d,]+) now/)[1]), rest = dollars(foot.match(/debt \((-?\$[\d,]+) now/)[1]);
+    const years = 65 - (new Date().getFullYear() - 1996);
+    const at65 = dollars((await page.locator('.verdict').innerText()).match(/(?:at 65 you'd have about|have about) (\$[\d,]+)/)[1]);
+    const expected = inv * 1.07 ** years + rest;
+    note(S, 'info', `no yearly saving: investments ${inv}, rest ${rest}, ${years} years → shown ${at65}, expected about ${Math.round(expected)}`);
+    if (Math.abs(at65 - expected) > Math.max(5, expected * 0.001)) note(S, 'bug', 'savings should not grow, investments should grow 7%');
+    for (const l of ['Invested per year now', 'Added to savings per year now']) { await page.getByLabel(l).fill(''); await page.getByLabel(l).press('Enter'); }
     await go(page, 'settings');
     if (await page.getByLabel('Retirement goal').inputValue() !== '300000') note(S, 'bug', 'the goal changed on Net worth should show in Settings');
     await go(page, 'networth');

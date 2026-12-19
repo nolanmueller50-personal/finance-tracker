@@ -1,26 +1,30 @@
-// "Will I reach my retirement goal?" A simple yearly projection: what you have now grows
-// by an investment return each year, and you add what you save, which rises each year
-// with your pay (raises roughly keeping up with inflation). Amounts are in future dollars.
+// "Will I reach my retirement goal?" A simple yearly projection in two parts: investment
+// accounts grow by an investment return each year, while savings, checking and debt get no
+// growth (the careful assumption). Each year you add what you invest and what you put in
+// savings, both rising with your pay (raises roughly keeping up with inflation).
+// Amounts are in future dollars.
 
 import { round2 } from './money.js';
 
 /**
- * start: net worth now; yearlySaving: what's saved this year; raise and growth as fractions
+ * invested: investment accounts now; other: the rest of net worth (cash minus debt), not grown;
+ * investedSaving / otherSaving: what goes into each this year; raise and growth as fractions
  * (0.03 = 3%); age now; retireAge; goal. Saving is added at the end of each year.
  * Returns {
  *   path: [{ age, year, value }] from now to retireAge (or to maxAge when the goal is later),
  *   atRetirement, reachAge (age the goal is reached, or null by maxAge),
- *   needed (yearly saving needed now, rising with raises, to reach the goal by retireAge; 0 when on track),
+ *   needed (extra yearly investing needed now, rising with raises, to reach the goal by retireAge; 0 when on track),
  * }
  */
-export function projectRetirement({ start, yearlySaving, raise, growth, age, retireAge, goal, year, maxAge = 100 }) {
-  const all = [{ age, year, value: start }];
-  let value = start;
-  let saving = yearlySaving;
+export function projectRetirement({ invested, other = 0, investedSaving, otherSaving = 0, raise, growth, age, retireAge, goal, year, maxAge = 100 }) {
+  const all = [{ age, year, value: invested + other }];
+  let inv = invested, oth = other, add = investedSaving, keep = otherSaving;
   for (let a = age + 1; a <= Math.max(maxAge, retireAge); a++) {
-    value = value * (1 + growth) + saving;
-    saving *= 1 + raise;
-    all.push({ age: a, year: year + (a - age), value });
+    inv = inv * (1 + growth) + add;
+    oth += keep;
+    add *= 1 + raise;
+    keep *= 1 + raise;
+    all.push({ age: a, year: year + (a - age), value: inv + oth });
   }
   const reached = goal > 0 ? all.find((p) => p.value >= goal) : null;
   const reachAge = reached ? reached.age : null;
@@ -30,21 +34,22 @@ export function projectRetirement({ start, yearlySaving, raise, growth, age, ret
   const path = all.filter((p) => p.age <= end).map((p) => ({ ...p, value: round2(p.value) }));
 
   const n = Math.max(0, retireAge - age);
-  // Saving needed: goal = start*(1+g)^n + C * sum_{k<n} (1+r)^k (1+g)^(n-1-k), solved for C.
+  // Extra investing C (rising with raises) that closes the gap: C * sum_{k<n} (1+r)^k (1+g)^(n-1-k).
   let factor = 0;
   for (let k = 0; k < n; k++) factor += (1 + raise) ** k * (1 + growth) ** (n - 1 - k);
-  const gap = goal - start * (1 + growth) ** n;
+  const gap = goal - atRetirement;
   const needed = gap <= 0 || !factor ? 0 : gap / factor;
   return { path, atRetirement: round2(atRetirement), reachAge, needed: round2(needed) };
 }
 
 /**
  * What's being saved per year now, from whole months of a monthlySummary: average
- * (income − spending) × 12. Returns { yearly, months } or null when there are no months.
+ * (income − spending) × 12, and of that, what went to investments (savings-kind categories).
+ * Returns { yearly, invested, months } or null when there are no months.
  */
 export function yearlySavingFrom(summary, monthKeys) {
   const months = monthKeys.filter((k) => summary.has(k));
   if (!months.length) return null;
-  const net = monthKeys.reduce((t, k) => t + (summary.get(k)?.net || 0), 0) / monthKeys.length;
-  return { yearly: round2(net * 12), months: monthKeys.length };
+  const avg = (f) => monthKeys.reduce((t, k) => t + (summary.get(k)?.[f] || 0), 0) / monthKeys.length;
+  return { yearly: round2(avg('net') * 12), invested: round2(avg('savings') * 12), months: monthKeys.length };
 }

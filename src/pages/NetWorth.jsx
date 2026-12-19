@@ -70,7 +70,8 @@ export function NetWorth() {
   };
   // About a year's growth in net worth, for the retirement estimate when there are no transactions.
   const yearAgo = latest && [...computed].reverse().find((c) => (Date.parse(latest.date) - Date.parse(c.date)) / 864e5 >= 180);
-  const growthPerYear = yearAgo ? ((latest.nw.nonProperty - yearAgo.nw.nonProperty) / ((Date.parse(latest.date) - Date.parse(yearAgo.date)) / 864e5)) * 365 : null;
+  const perYear = (f) => (f(latest) - f(yearAgo)) / ((Date.parse(latest.date) - Date.parse(yearAgo.date)) / 864e5) * 365;
+  const growthPerYear = yearAgo ? { invested: perYear((c) => c.nw.investments), other: perYear((c) => c.nw.nonProperty - c.nw.investments) } : null;
   const newest = [...computed].reverse();
   const hasProperty = computed.some((c) => c.nw.property || c.nw.mortgage);
   const shownAccounts = accounts.filter((a) => !a.archived || snapshots.some((s) => s.balances.has(a.id)));
@@ -117,7 +118,7 @@ export function NetWorth() {
             </section>
           )}
 
-          <RetirementPlan netWorthNow={latest.nw.nonProperty} growthPerYear={growthPerYear} />
+          <RetirementPlan netWorthNow={latest.nw.nonProperty} investedNow={latest.nw.investments} growthPerYear={growthPerYear} />
 
           <section className="card">
             <h2>History</h2>

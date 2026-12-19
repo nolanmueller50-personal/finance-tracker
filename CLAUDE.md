@@ -100,9 +100,10 @@ localStorage `budgetAverage`) shows each line's category average from `averageSu
 Net worth "Over time" (`LineChart.jsx`): chips above the chart plus a checkbox swatch per History row toggle lines
 (`nw`, `total`, `g:<group>`, `a:<accountId>`, max 8, remembered in localStorage `netWorthChart`); each line keeps its color slot
 (`--series-1..8`) when others are hidden. `RetirementPlan.jsx` edits `settings.retirement_goal` and projects with
-`projectRetirement` in `src/lib/projection.js` (saving grows by the pay-rise %, balance by the growth %; future dollars).
-Saving per year defaults to 12 months of income − spending (`yearlySavingFrom`, history from `src/lib/history.js`), else
-snapshot growth. Inputs are saved in `settings.plan` (jsonb) when that column exists, else localStorage `retirementPlan`.
+`projectRetirement` in `src/lib/projection.js`: only investment accounts grow (growth %); savings, checking and debt get
+no growth on purpose. Yearly amounts rise by the pay-rise %; future dollars. "Invested per year" defaults to 12 months of
+savings-kind categories and "Added to savings" to income − spending − that (`yearlySavingFrom`, history from
+`src/lib/history.js`), else snapshot growth of each part. Inputs are saved in `settings.plan` (jsonb) when that column exists, else localStorage `retirementPlan`.
 Budget's "Where the money goes" is `DonutChart.jsx`, fed by draft amounts so it changes while typing.
 
 ## Browser scenarios (e2e/)
