@@ -574,6 +574,68 @@ const scenarios = {
     await browser.close();
   },
 
+  /** Net worth lines to choose, the retirement estimate, and the budget chart following typed amounts. */
+  async charts() {
+    const S = 'charts';
+    await scenarios.tracker(); // balance history on 4 dates, a budget, a $2,000,000 goal
+    const { browser, page } = await openApp();
+    await go(page, 'networth');
+    const legend = () => page.locator('.chart .legend').first().innerText();
+    await page.locator('.series-picker').waitFor();
+    await page.locator('.series-chip', { hasText: 'Total cash' }).click();
+    await page.getByRole('button', { name: 'Show Savings on the chart' }).click();
+    const lines = (await legend()).replace(/\s+/g, ' ');
+    note(S, 'info', `chart lines: ${lines}`);
+    if (!/Total cash/.test(lines) || !/Savings/.test(lines)) note(S, 'bug', 'chosen lines should be on the chart');
+    // Colours stay with their line when another is hidden.
+    const colourOf = (name) => page.locator('.series-chip', { hasText: name }).locator('i').evaluate((i) => i.style.background);
+    const before = await colourOf('Savings');
+    await page.locator('.series-chip', { hasText: 'Total cash' }).click();
+    if (await colourOf('Savings') !== before) note(S, 'bug', 'hiding a line should not recolour the others');
+    await shot(page, `${S}-1-lines`);
+
+    // Retirement: change the goal here, enter a birth year, read the verdict.
+    const goal = page.locator('.retirement').getByLabel('Goal');
+    if (await goal.inputValue() !== '2000000') note(S, 'bug', `goal should show 2000000, shows ${await goal.inputValue()}`);
+    await page.getByLabel('Year you were born').fill('1996');
+    await page.getByLabel('Year you were born').press('Enter');
+    await page.locator('.verdict').waitFor();
+    note(S, 'info', `verdict ($2M): ${(await page.locator('.verdict').innerText()).replace(/\s+/g, ' ')}`);
+    await goal.fill('300000');
+    await goal.press('Enter');
+    await page.locator('.verdict', { hasText: '$300,000' }).waitFor();
+    note(S, 'info', `verdict ($300k): ${(await page.locator('.verdict').innerText()).replace(/\s+/g, ' ')}`);
+    await shot(page, `${S}-2-retirement`);
+    await go(page, 'settings');
+    if (await page.getByLabel('Retirement goal').inputValue() !== '300000') note(S, 'bug', 'the goal changed on Net worth should show in Settings');
+    await go(page, 'networth');
+    if (await page.getByLabel('Year you were born').inputValue() !== '1996') note(S, 'bug', 'birth year should be remembered');
+
+    // Budget: the chart follows a typed amount before it's saved.
+    await go(page, 'budget');
+    await page.locator('.donut-legend').waitFor();
+    const homeValue = () => page.locator('.donut-legend li', { hasText: 'Home' }).locator('.donut-value').innerText();
+    const was = await homeValue();
+    const rent = page.locator('.budget-items li').filter({ has: page.locator('input[value="Rent"]') }).getByLabel('Monthly amount');
+    await rent.fill('2100');
+    const now = await homeValue();
+    note(S, 'info', `Home in the chart: ${was} → ${now} while typing`);
+    if (now !== '$2,250.00') note(S, 'bug', 'the chart should follow the typed rent (2100 + 150 utilities)');
+    await rent.press('Enter');
+    await shot(page, `${S}-3-budget`);
+
+    const phone = await openApp({ phone: true });
+    for (const pg of ['networth', 'budget']) {
+      await go(phone.page, pg);
+      await shot(phone.page, `${S}-4-phone-${pg}`);
+      const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 2) note(S, 'bug', `${pg} is ${overflow}px wider than the phone`);
+    }
+    for (const pg of [page, phone.page]) if (pg.errors.length) note(S, 'bug', `browser errors: ${pg.errors.join(' | ')}`);
+    await phone.browser.close();
+    await browser.close();
+  },
+
   /** A bank outside the US: semicolons, day-first dates, 1.234,56 amounts, info lines on top. */
   async abroad() {
     const S = 'abroad';

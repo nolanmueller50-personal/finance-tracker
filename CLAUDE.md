@@ -95,6 +95,16 @@ localStorage `budgetAverage`) shows each line's category average from `averageSu
 (call `refreshUncategorized()` after changing categories). Installable as a home-screen app: `public/manifest.webmanifest`,
 `src/lib/install.js` (no service worker on purpose, so deploys are never cached stale).
 
+## Net worth & budget charts
+
+Net worth "Over time" (`LineChart.jsx`): chips above the chart plus a checkbox swatch per History row toggle lines
+(`nw`, `total`, `g:<group>`, `a:<accountId>`, max 8, remembered in localStorage `netWorthChart`); each line keeps its color slot
+(`--series-1..8`) when others are hidden. `RetirementPlan.jsx` edits `settings.retirement_goal` and projects with
+`projectRetirement` in `src/lib/projection.js` (saving grows by the pay-rise %, balance by the growth %; future dollars).
+Saving per year defaults to 12 months of income − spending (`yearlySavingFrom`, history from `src/lib/history.js`), else
+snapshot growth. Inputs are saved in `settings.plan` (jsonb) when that column exists, else localStorage `retirementPlan`.
+Budget's "Where the money goes" is `DonutChart.jsx`, fed by draft amounts so it changes while typing.
+
 ## Browser scenarios (e2e/)
 
 `node e2e/scenarios.mjs [names]` with `E2E_EMAIL`/`E2E_PASSWORD` set to the throwaway test login and

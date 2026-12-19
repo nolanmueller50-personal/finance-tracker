@@ -8,9 +8,10 @@ const dayNum = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.sl
 
 /**
  * Lines over time with a hover crosshair and tooltip.
- * series: [{ name, color: CSS var, values: [{ date, value }] }] (all series share the same dates)
+ * series: [{ name, color: CSS var, values: [{ date, value }], dashed? }] (all series share the same
+ * dates; a null value leaves a gap). formatTitle(index) titles the tooltip (default: the date).
  */
-export function LineChart({ series, label }) {
+export function LineChart({ series, label, formatTitle }) {
   const wrap = useRef(null);
   const [width, setWidth] = useState(640);
   const [hover, setHover] = useState(null);
@@ -27,14 +28,33 @@ export function LineChart({ series, label }) {
   if (points.length < 2) return null;
 
   const xs = points.map((p) => dayNum(p.date));
-  const all = series.flatMap((s) => s.values.map((v) => v.value));
+  const all = series.flatMap((s) => s.values.map((v) => v.value)).filter((v) => v !== null && v !== undefined);
+  if (!all.length) return null;
   const [min, max] = niceRange(Math.min(0, ...all), Math.max(...all));
   const innerW = width - PAD.left - PAD.right;
   const innerH = H - PAD.top - PAD.bottom;
   const x = (d) => PAD.left + ((d - xs[0]) / (xs.at(-1) - xs[0] || 1)) * innerW;
   const y = (v) => PAD.top + (1 - (v - min) / (max - min || 1)) * innerH;
   const ticks = Array.from({ length: 5 }, (_, i) => min + ((max - min) * i) / 4);
-  const years = [...new Set(points.map((p) => p.date.slice(0, 4)))];
+  // Year labels on Jan 1, thinned out so they never crowd (about one per 70px).
+  const allYears = [];
+  for (let yr = +points[0].date.slice(0, 4); yr <= +points.at(-1).date.slice(0, 4); yr++) {
+    const d = dayNum(`${yr}-01-01`);
+    if (d >= xs[0] && d <= xs.at(-1)) allYears.push(yr);
+  }
+  const every = Math.max(1, Math.ceil(allYears.length / Math.max(2, Math.floor(innerW / 70))));
+  const years = allYears.filter((yr) => yr % every === 0 || every === 1);
+  const has = (v) => v !== null && v !== undefined;
+  const pathOf = (values) => {
+    let d = '';
+    let pen = false;
+    values.forEach((v, i) => {
+      if (!has(v.value)) { pen = false; return; }
+      d += `${pen ? 'L' : 'M'}${x(xs[i])},${y(v.value)}`;
+      pen = true;
+    });
+    return d;
+  };
 
   function onMove(e) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -62,22 +82,23 @@ export function LineChart({ series, label }) {
         ))}
         {years.map((yr) => {
           const d = dayNum(`${yr}-01-01`);
-          if (d < xs[0] || d > xs.at(-1)) return null;
           return <text key={yr} className="axis-label" x={x(d)} y={H - 8} textAnchor="middle">{yr}</text>;
         })}
         {series.map((s) => (
           <g key={s.name}>
-            <path className="line" style={{ stroke: s.color }} d={s.values.map((v, i) => `${i ? 'L' : 'M'}${x(xs[i])},${y(v.value)}`).join('')} />
-            {s.values.map((v, i) => <circle key={i} className="dot" style={{ fill: s.color }} cx={x(xs[i])} cy={y(v.value)} r={hover === i ? 5 : 3.5} />)}
+            <path className={`line${s.dashed ? ' dashed' : ''}`} style={{ stroke: s.color }} d={pathOf(s.values)} />
+            {!s.dashed && s.values.map((v, i) => has(v.value) && (points.length <= 20 || hover === i) && (
+              <circle key={i} className="dot" style={{ fill: s.color }} cx={x(xs[i])} cy={y(v.value)} r={hover === i ? 5 : 3.5} />
+            ))}
           </g>
         ))}
         {hover !== null && <line className="crosshair" x1={hx} x2={hx} y1={PAD.top} y2={H - PAD.bottom} />}
       </svg>
       {hover !== null && (
         <div className="tooltip" style={{ left: Math.min(hx + 12, width - 190), top: 8 }}>
-          <div className="tooltip-title">{formatDate(points[hover].date)}</div>
+          <div className="tooltip-title">{formatTitle ? formatTitle(hover) : formatDate(points[hover].date)}</div>
           {series.map((s) => (
-            <div key={s.name} className="tooltip-row"><i style={{ background: s.color }} />{s.name}<strong>{money0(s.values[hover].value)}</strong></div>
+            <div key={s.name} className="tooltip-row"><i style={{ background: s.color }} />{s.name}<strong>{has(s.values[hover].value) ? money0(s.values[hover].value) : '–'}</strong></div>
           ))}
         </div>
       )}

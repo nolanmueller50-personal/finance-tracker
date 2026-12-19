@@ -7,7 +7,7 @@ import { loadSnapshots } from '../lib/queries.js';
 import { check, supabase } from '../lib/supabase.js';
 import { Empty, Modal, Notice } from '../components/ui.jsx';
 import { LineChart } from '../components/LineChart.jsx';
-import { Meter } from '../components/Meter.jsx';
+import { RetirementPlan } from '../components/RetirementPlan.jsx';
 import { NewAccount } from '../components/NewAccount.jsx';
 
 export function NetWorth() {
@@ -18,6 +18,8 @@ export function NetWorth() {
   const goal = Number(settings?.retirement_goal) || 0;
 
   const load = useCallback(() => loadSnapshots().then(setSnapshots).catch((e) => setError(e.message)), []);
+  // Lines shown on the chart: [{ key, slot }], remembered. The slot (colour) stays with the line.
+  const [picked, setPicked] = useState(() => { try { return JSON.parse(localStorage.getItem('netWorthChart')) || null; } catch { return null; } });
   useEffect(() => { load(); }, [load]);
 
   const computed = useMemo(() => (snapshots || []).map((s, i, all) => {
@@ -38,6 +40,37 @@ export function NetWorth() {
   if (!snapshots) return <div className="loading-screen">Loading…</div>;
 
   const latest = computed.at(-1);
+  const hasPropertyAll = computed.some((c) => c.nw.property || c.nw.mortgage);
+  const accountsShown = accounts.filter((a) => !a.archived || snapshots.some((s) => s.balances.has(a.id)));
+  // Everything that can be drawn: net worth, each group's total and each account.
+  const options = [
+    { key: 'nw', name: 'Net worth (not counting property)', value: (c) => c.nw.nonProperty },
+    ...(hasPropertyAll ? [{ key: 'total', name: 'Total net worth', value: (c) => c.nw.total }] : []),
+    ...NET_WORTH_GROUPS.filter((g) => accountsShown.some((a) => accountGroup(a.type) === g.key))
+      .map((g) => ({ key: `g:${g.key}`, name: g.total, value: (c) => c.nw[g.key] })),
+    ...accountsShown.map((a) => ({ key: `a:${a.id}`, name: a.name, account: true, value: (c) => (c.balances.has(a.id) ? Number(c.balances.get(a.id)) : null) })),
+  ];
+  const optionOf = new Map(options.map((o) => [o.key, o]));
+  const chosen = (picked || [{ key: 'nw', slot: 1 }, ...(hasPropertyAll ? [{ key: 'total', slot: 2 }] : [])]).filter((x) => optionOf.has(x.key));
+  const slotOf = new Map(chosen.map((x) => [x.key, x.slot]));
+  const toggle = (key) => {
+    const next = slotOf.has(key) ? chosen.filter((x) => x.key !== key)
+      : chosen.length >= 8 ? chosen
+        : [...chosen, { key, slot: [1, 2, 3, 4, 5, 6, 7, 8].find((n) => !chosen.some((x) => x.slot === n)) }];
+    setPicked(next);
+    localStorage.setItem('netWorthChart', JSON.stringify(next));
+  };
+  const swatch = (key, name) => {
+    const on = slotOf.has(key);
+    return (
+      <button type="button" className={`series-toggle${on ? ' on' : ''}`} aria-pressed={on} disabled={!on && chosen.length >= 8}
+        style={on ? { background: `var(--series-${slotOf.get(key)})`, borderColor: `var(--series-${slotOf.get(key)})` } : undefined}
+        aria-label={`${on ? 'Hide' : 'Show'} ${name} on the chart`} title={on ? 'Shown on the chart' : 'Show on the chart'} onClick={() => toggle(key)} />
+    );
+  };
+  // About a year's growth in net worth, for the retirement estimate when there are no transactions.
+  const yearAgo = latest && [...computed].reverse().find((c) => (Date.parse(latest.date) - Date.parse(c.date)) / 864e5 >= 180);
+  const growthPerYear = yearAgo ? ((latest.nw.nonProperty - yearAgo.nw.nonProperty) / ((Date.parse(latest.date) - Date.parse(yearAgo.date)) / 864e5)) * 365 : null;
   const newest = [...computed].reverse();
   const hasProperty = computed.some((c) => c.nw.property || c.nw.mortgage);
   const shownAccounts = accounts.filter((a) => !a.archived || snapshots.some((s) => s.balances.has(a.id)));
@@ -60,21 +93,31 @@ export function NetWorth() {
             <div className="tile"><div className="tile-label">Since start of year</div><div className="tile-value">{signed(latest.ytd)}</div><div className="tile-sub">{percent(latest.ytdPct)}</div></div>
           </section>
 
-          {goal > 0 && (
-            <section className="card">
-              <Meter label={`${percent(latest.nw.nonProperty / goal)} of the way to your ${money0(goal)} retirement goal`} actual={latest.nw.nonProperty} budget={goal} hideFigure />
-            </section>
-          )}
-
           {computed.length > 1 && (
             <section className="card">
               <h2>Over time</h2>
-              <LineChart label="Net worth over time" series={[
-                { name: 'Net worth (not counting property)', color: 'var(--series-1)', values: computed.map((c) => ({ date: c.date, value: c.nw.nonProperty })) },
-                ...(hasProperty ? [{ name: 'Total net worth', color: 'var(--series-2)', values: computed.map((c) => ({ date: c.date, value: c.nw.total })) }] : []),
-              ]} />
+              <div className="series-picker" role="group" aria-label="Lines on the chart">
+                {options.filter((o) => !o.account || slotOf.has(o.key)).map((o) => (
+                  <button key={o.key} type="button" className={`series-chip${slotOf.has(o.key) ? ' on' : ''}`} aria-pressed={slotOf.has(o.key)}
+                    disabled={!slotOf.has(o.key) && chosen.length >= 8} onClick={() => toggle(o.key)}>
+                    <i style={slotOf.has(o.key) ? { background: `var(--series-${slotOf.get(o.key)})` } : undefined} />{o.name}
+                  </button>
+                ))}
+              </div>
+              <p className="muted small">
+                Tap a line to show or hide it. To chart one account, tick the box next to it in the History table below.
+                {chosen.length >= 8 && ' Up to 8 lines at once.'}
+              </p>
+              {chosen.length ? (
+                <LineChart label="Net worth over time" series={chosen.map((x) => ({
+                  name: optionOf.get(x.key).name, color: `var(--series-${x.slot})`,
+                  values: computed.map((c) => ({ date: c.date, value: optionOf.get(x.key).value(c) })),
+                }))} />
+              ) : <Empty>Pick a line above to chart it.</Empty>}
             </section>
           )}
+
+          <RetirementPlan netWorthNow={latest.nw.nonProperty} growthPerYear={growthPerYear} />
 
           <section className="card">
             <h2>History</h2>
@@ -94,23 +137,23 @@ export function NetWorth() {
                     return [
                       ...list.map((a) => (
                         <tr key={a.id}>
-                          <th scope="row">{a.name}</th>
+                          <th scope="row"><span className="row-head">{computed.length > 1 && swatch(`a:${a.id}`, a.name)}{a.name}</span></th>
                           {newest.map((s) => <td key={s.id} className="num">{s.balances.has(a.id) ? money0(s.balances.get(a.id)) : <span className="muted">–</span>}</td>)}
                         </tr>
                       )),
                       <tr key={g.key} className="total-row">
-                        <th scope="row">{g.total}</th>
+                        <th scope="row"><span className="row-head">{computed.length > 1 && swatch(`g:${g.key}`, g.total)}{g.total}</span></th>
                         {newest.map((s) => <td key={s.id} className="num">{money0(s.nw[g.key])}</td>)}
                       </tr>,
                     ];
                   })}
                   <tr className="total-row strong">
-                    <th scope="row">Net worth (not counting property)</th>
+                    <th scope="row"><span className="row-head">{computed.length > 1 && swatch('nw', 'Net worth (not counting property)')}Net worth (not counting property)</span></th>
                     {newest.map((s) => <td key={s.id} className="num">{money0(s.nw.nonProperty)}</td>)}
                   </tr>
                   {hasProperty && (
                     <tr className="total-row strong">
-                      <th scope="row">Total net worth</th>
+                      <th scope="row"><span className="row-head">{computed.length > 1 && swatch('total', 'Total net worth')}Total net worth</span></th>
                       {newest.map((s) => <td key={s.id} className="num">{money0(s.nw.total)}</td>)}
                     </tr>
                   )}

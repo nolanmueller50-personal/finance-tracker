@@ -12,6 +12,13 @@
   --accent-soft: #e6f0fc;
   --series-1: #257de0;
   --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+  --neutral-fill: #c2c2c2;
   --meter-track: #cce3fd;
   --meter-fill: #257de0;
   --critical: #dc3c3d;
@@ -44,6 +51,13 @@
     --accent-soft: #10243d;
     --series-1: #338ced;
     --series-2: #e76624;
+    --series-3: #00a888;
+    --series-4: #d28e05;
+    --series-5: #e24d8b;
+    --series-6: #0aac23;
+    --series-7: #9887ef;
+    --series-8: #eb6263;
+    --neutral-fill: #474747;
     --meter-track: #0e3d7e;
     --meter-fill: #338ced;
     --critical: #dc3c3d;
@@ -273,6 +287,7 @@ table.grid { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .gridline { stroke: var(--gridline); stroke-width: 1; }
 .axis-label { fill: var(--text-secondary); font-size: 11px; }
 .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.line.dashed { stroke-dasharray: 6 5; stroke-width: 1.5; }
 .dot { stroke: var(--surface-1); stroke-width: 2; }
 .crosshair { stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 3 3; }
 .tooltip {
@@ -485,3 +500,40 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .budget-items .b-avg { grid-column: 1 / -1; margin: -0.1rem 0 0.35rem; color: var(--text-secondary); }
 .budget-items .b-avg strong { color: var(--text-primary); }
 .b-over { color: var(--critical-ink); font-weight: 600; }
+
+/* Donut chart (Budget) */
+.donut { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 2rem; }
+.donut svg { flex: none; max-width: 100%; height: auto; }
+.donut-slice { stroke: var(--surface-1); stroke-width: 2; cursor: pointer; transition: opacity 0.15s; }
+.donut svg:hover .donut-slice:not(.on) { opacity: 0.55; }
+.donut-centre-label { font-size: 12px; fill: var(--text-secondary); }
+.donut-centre-value { font-size: 20px; font-weight: 650; fill: var(--text-primary); }
+.donut-legend { list-style: none; margin: 0; padding: 0; flex: 1 1 260px; display: grid; gap: 0.15rem; }
+.donut-legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto 3rem; align-items: center; gap: 0.6rem; padding: 0.3rem 0.4rem; border-radius: 6px; font-size: 0.9rem; }
+.donut-legend li.on { background: var(--surface-2); }
+.donut-legend i { width: 12px; height: 12px; border-radius: 3px; }
+.donut-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.donut-value, .donut-share { text-align: right; font-variant-numeric: tabular-nums; }
+.donut-share { color: var(--text-secondary); }
+.budget-chart { margin-top: 1rem; }
+
+/* Net worth: choosing chart lines */
+.series-picker { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.4rem; }
+.series-chip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.65rem; min-height: 32px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-secondary); font-size: 0.85rem; }
+.series-chip i { width: 10px; height: 10px; border-radius: 3px; border: 1.5px solid var(--border); }
+.series-chip.on { color: var(--text-primary); border-color: var(--text-secondary); font-weight: 600; }
+.series-chip.on i { border: none; }
+.row-head { display: inline-flex; align-items: center; gap: 0.45rem; }
+.series-toggle { flex: none; width: 16px; height: 16px; min-height: 0; padding: 0; border-radius: 4px; border: 1.5px solid var(--text-secondary); background: transparent; cursor: pointer; position: relative; }
+.series-toggle::after { content: ''; position: absolute; inset: -8px; } /* a bigger target than the box */
+.series-toggle:disabled { opacity: 0.35; cursor: not-allowed; }
+
+/* Retirement goal */
+.retire-inputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 0.75rem; align-items: start; margin-bottom: 1rem; }
+.retire-inputs .hint { display: block; }
+.verdict { padding: 0.6rem 0.8rem; border-radius: var(--radius); border: 1px solid var(--border); margin: 1rem 0 0.75rem; }
+.verdict > span[aria-hidden] { display: inline-grid; place-items: center; width: 1.3rem; height: 1.3rem; border-radius: 999px; font-weight: 700; font-size: 0.8rem; margin-right: 0.25rem; }
+.verdict.good { background: var(--success-bg); }
+.verdict.good > span[aria-hidden] { background: var(--good-ink); color: #fff; }
+.verdict.short { background: var(--warning-bg); border-color: var(--warning-border); }
+.verdict.short > span[aria-hidden] { background: var(--warning-border); color: var(--text-primary); }

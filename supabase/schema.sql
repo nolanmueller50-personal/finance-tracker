@@ -14,6 +14,8 @@ create table if not exists public.settings (
   retirement_goal numeric(14, 2) not null default 5000000,
   created_at timestamptz not null default now()
 );
+-- Retirement estimate inputs (birth year, retire age, saving, raise %, growth %). Added later:
+alter table public.settings add column if not exists plan jsonb not null default '{}'::jsonb;
 
 create table if not exists public.accounts (
   id uuid primary key default gen_random_uuid(),

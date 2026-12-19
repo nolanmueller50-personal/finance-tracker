@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useData } from '../data/DataContext.jsx';
-import { addMonths, monthEndExclusive, monthKey, monthLabel, todayISO } from '../lib/dates.js';
-import { averageSummary, monthlySummary, suggestBudget } from '../lib/finance.js';
+import { monthLabel } from '../lib/dates.js';
+import { averageSummary, suggestBudget } from '../lib/finance.js';
 import { money, money0, parseAmount, round2 } from '../lib/money.js';
-import { loadTransactions, transactionDateRange } from '../lib/queries.js';
+import { loadMonthlyHistory, monthsFor } from '../lib/history.js';
 import { check, supabase } from '../lib/supabase.js';
 import { CategorySelect, Empty, Modal, Notice } from '../components/ui.jsx';
+import { DonutChart } from '../components/DonutChart.jsx';
 
 /** Monthly budget: line items in groups, each optionally linked to a category for budget-vs-actual. */
 export function Budget() {
@@ -41,8 +42,11 @@ export function Budget() {
     return [...map.entries()];
   }, [budgetItems]);
 
+  // Amounts being typed count straight away (totals and the chart follow as you type).
+  const [drafts, setDrafts] = useState({});
+  const amountOf = (it) => (drafts[it.id] !== undefined ? drafts[it.id] : Number(it.amount));
   const kindOf = (it) => categoriesById.get(it.category_id)?.kind || 'expense';
-  const sum = (kind) => round2(budgetItems.filter((it) => kindOf(it) === kind).reduce((s, it) => s + Number(it.amount), 0));
+  const sum = (kind) => round2(budgetItems.filter((it) => kindOf(it) === kind).reduce((s, it) => s + amountOf(it), 0));
   const income = sum('income');
   const expense = sum('expense');
   const savings = sum('savings');
@@ -50,7 +54,10 @@ export function Budget() {
   async function run(fn) {
     try { await fn(); await reload(); } catch (e) { setError(e.message); }
   }
-  const update = (id, changes) => run(async () => check(await supabase.from('budget_items').update(changes).eq('id', id)));
+  const update = (id, changes) => run(async () => {
+    check(await supabase.from('budget_items').update(changes).eq('id', id));
+    setDrafts(({ [id]: _, ...rest }) => rest);
+  });
   const remove = (id) => run(async () => check(await supabase.from('budget_items').delete().eq('id', id)));
   const add = (group_name) => run(async () => check(await supabase.from('budget_items').insert({
     user_id: userId, group_name, name: '', amount: 0, sort_order: budgetItems.length,
@@ -115,7 +122,7 @@ export function Budget() {
               <GroupName value={group} onSave={(to) => renameGroup(group, to)} />
               <span className="group-total">
                 {avg && <span className="muted small">averaged {money(groupAverage(items))} · </span>}
-                <strong>{money(items.reduce((s, it) => s + Number(it.amount), 0))}</strong>
+                <strong>{money(items.reduce((s, it) => s + amountOf(it), 0))}</strong>
               </span>
             </div>
             <ul className="budget-items">
@@ -125,7 +132,8 @@ export function Budget() {
                   <CategorySelect className="b-cat" categories={categories} value={it.category_id} emptyLabel="No category" aria-label="Category"
                     onChange={(category_id) => update(it.id, { category_id })} />
                   <TextField className="b-amount num" value={String(Number(it.amount))} inputMode="decimal" aria-label="Monthly amount"
-                    onSave={(v) => update(it.id, { amount: parseAmount(v) ?? 0 })} />
+                    onSave={(v) => update(it.id, { amount: parseAmount(v) ?? 0 })}
+                    onDraft={(v) => setDrafts((d) => ({ ...d, [it.id]: parseAmount(v) ?? 0 }))} />
                   <button className="icon-btn" aria-label={`Delete ${it.name || 'line'}`} onClick={() => remove(it.id)}>✕</button>
                   {avg && <LineAverage item={it} kind={kindOf(it)} average={it.category_id ? avg.byCategory.get(it.category_id) || 0 : null}
                     shared={linesPerCategory.get(it.category_id) || 0} onUse={(amount) => update(it.id, { amount })} />}
@@ -137,6 +145,8 @@ export function Budget() {
         ))}
       </div>
 
+      {groups.length > 0 && <BudgetChart groups={groups} amountOf={amountOf} kindOf={kindOf} income={income} />}
+
       {filling && (
         <FillFromSpending categories={categories} categoriesById={categoriesById} budgetItems={budgetItems} userId={userId}
           onClose={() => setFilling(false)}
@@ -145,25 +155,6 @@ export function Budget() {
     </>
   );
 }
-
-/**
- * Up to 12 whole months of totals per category: { summary, complete: [month keys, newest
- * first, before this month], current } or { empty: true } when there are no transactions.
- */
-async function loadMonthlyHistory(categoriesById) {
-  const range = await transactionDateRange();
-  if (!range.first) return { empty: true };
-  const current = monthKey(todayISO());
-  const first = monthKey(range.first);
-  const from = addMonths(current, -12);
-  const txns = await loadTransactions({ from: `${from < first ? first : from}-01`, to: monthEndExclusive(current) });
-  const complete = [];
-  for (let k = addMonths(current, -1); k >= first && complete.length < 12; k = addMonths(k, -1)) complete.push(k);
-  return { summary: monthlySummary(txns, categoriesById), complete, current };
-}
-
-/** The months to average over: whole months only, or this month so far when there's none yet. */
-const monthsFor = (data, period) => (data && !data.empty ? (data.complete.length ? data.complete.slice(0, period) : [data.current]) : []);
 
 const periodLabel = (months) => (months.length > 1 ? `${monthLabel(months.at(-1), true)} – ${monthLabel(months[0], true)}` : months[0] ? monthLabel(months[0]) : '');
 
@@ -280,11 +271,49 @@ function LineAverage({ item, kind, average, shared, onUse }) {
   );
 }
 
-function TextField({ value, onSave, ...rest }) {
+const SLOTS = 8;
+
+/**
+ * Where the planned money goes: spending and investing per group, plus what's left over
+ * from planned income. More than eight parts fold the smallest into "Other".
+ */
+function BudgetChart({ groups, amountOf, kindOf, income }) {
+  const parts = groups.map(([name, items], i) => ({
+    name, slot: i, value: round2(items.filter((it) => kindOf(it) !== 'income').reduce((t, it) => t + amountOf(it), 0)),
+  })).filter((g) => g.value > 0);
+  const spent = parts.reduce((t, g) => t + g.value, 0);
+  const left = round2(income - spent);
+  // Colours follow the group (its place in the budget), never its size.
+  let shown = parts;
+  if (parts.length > SLOTS - (left > 0 ? 1 : 0)) {
+    const keep = SLOTS - 1 - (left > 0 ? 1 : 0);
+    const big = [...parts].sort((a, b) => b.value - a.value).slice(0, keep);
+    shown = parts.filter((g) => big.includes(g));
+    shown.push({ name: 'Other', other: true, value: round2(parts.filter((g) => !big.includes(g)).reduce((t, g) => t + g.value, 0)) });
+  }
+  // A group keeps its colour while others change, unless there are more groups than colours.
+  const bySlot = shown.every((g) => g.other || g.slot < SLOTS);
+  const slices = shown.map((g, i) => ({ name: g.name, value: g.value, color: g.other ? 'var(--neutral-fill)' : `var(--series-${(bySlot ? g.slot : i) + 1})` }));
+  if (left > 0) slices.push({ name: 'Left over', value: left, color: 'var(--meter-track)' });
+  if (!slices.length) return null;
+  return (
+    <section className="card budget-chart">
+      <h2>Where the money goes</h2>
+      <p className="muted small">
+        {income > 0 ? <>Your planned spending and investing by group, out of {money(income)} planned income.</> : <>Your planned spending and investing by group. Add an income line to see what's left over.</>}
+        {left < 0 && <> You've planned <strong>{money(-left)}</strong> more than your income.</>}
+        {' '}Changes as you type.
+      </p>
+      <DonutChart slices={slices} label="Planned budget by group" centre={{ label: income > 0 ? 'Planned income' : 'Planned', value: income > 0 ? income : spent }} />
+    </section>
+  );
+}
+
+function TextField({ value, onSave, onDraft, ...rest }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   return (
-    <input {...rest} value={text} onChange={(e) => setText(e.target.value)}
+    <input {...rest} value={text} onChange={(e) => { setText(e.target.value); onDraft?.(e.target.value); }}
       onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
       onBlur={() => { if (text !== value) onSave(text.trim()); }} />
   );
